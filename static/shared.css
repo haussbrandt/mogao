@@ -19,8 +19,7 @@
   bottom: 0;
 }
 
-#def-popup.popup-dragging,
-#coverage-lookup.popup-dragging {
+#def-popup.popup-dragging {
   transition: none;
 }
 
@@ -55,6 +54,12 @@
   flex-grow: 1;
   overflow-y: auto;
   padding: 0;
+  /* JavaScript shares vertical touch movement between the list and the popup. */
+  touch-action: pan-x pinch-zoom;
+}
+
+.popup-zoomed :is(.popup-header, .popup-body) {
+  touch-action: auto;
 }
 
 .dictionary-message {

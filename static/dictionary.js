@@ -1,63 +1,255 @@
 let localDict = null;
 const generatedWords = new Set();
+const LOOKUP_SCROLL_DISMISS_GRACE_MS = 60;
+const LOOKUP_DRAG_SLOP_PX = 6;
+const LOOKUP_FLING_WINDOW_MS = 80;
+const DICTIONARY_LOOKUP_START_EVENT = "dictionary:lookup-start";
 
 document.addEventListener("DOMContentLoaded", () => {
   document.querySelectorAll("#def-popup, #coverage-lookup").forEach((popup) => {
     const header = popup.querySelector(".popup-header");
+    const body = popup.querySelector(".popup-body");
     const closeButton = header?.querySelector(".close-btn");
-    if (!closeButton) return;
+    if (!closeButton || !body) return;
 
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const viewport = window.visualViewport;
+    const isZoomed = () => (viewport?.scale ?? 1) > 1;
     let drag = null;
-    let animation = null;
-    const reset = () => {
-      const pointerId = drag?.pointerId;
+    let settling = null;
+    let scrollFrame = 0;
+    let scrollStopPointerId = null;
+    const stopDrag = () => {
+      const current = drag;
       drag = null;
-      if (pointerId !== undefined && header.hasPointerCapture(pointerId)) {
-        header.releasePointerCapture(pointerId);
+      if (current?.target.hasPointerCapture(current.pointerId)) {
+        current.target.releasePointerCapture(current.pointerId);
       }
-      animation?.cancel();
-      animation = null;
+    };
+    const stopScroll = () => {
+      if (!scrollFrame) return;
+      cancelAnimationFrame(scrollFrame);
+      scrollFrame = 0;
+    };
+    const stopSettling = () => {
+      settling?.animation.cancel();
+      settling = null;
+    };
+    const resetPopupPosition = () => {
+      stopSettling();
+      if (!popup.classList.contains("popup-dragging")) return;
       popup.style.removeProperty("transform");
       // Apply the closed position before restoring the popup's transition.
       popup.getBoundingClientRect();
       popup.classList.remove("popup-dragging");
     };
+    const reset = () => {
+      stopDrag();
+      stopScroll();
+      resetPopupPosition();
+    };
+    const updateZoom = () => {
+      const zoomed = isZoomed();
+      popup.classList.toggle("popup-zoomed", zoomed);
+      if (!zoomed) return;
+      scrollStopPointerId = null;
+      if (drag) reset();
+      else stopScroll();
+    };
+    viewport?.addEventListener("resize", updateZoom);
+    updateZoom();
+    body.addEventListener(DICTIONARY_LOOKUP_START_EVENT, reset);
+    // Results can replace the content during a gesture without starting a new lookup.
+    new MutationObserver(() => {
+      if (drag?.target === body) reset();
+      else stopScroll();
+    }).observe(body, { childList: true });
+
+    const dismissalDistance = (height) => Math.min(80, height * 0.18);
+    const movePopup = (distance) => {
+      drag.distance = distance;
+      popup.classList.add("popup-dragging");
+      popup.style.transform = `translateY(${distance}px)`;
+    };
+    const updateBodyDrag = (event, delta) => {
+      if (delta === 0) return;
+
+      // Share the movement at the boundary between the list and the popup.
+      const popupDisplaced = drag.distance > 0;
+      const popupTravel = drag.distance + delta;
+      const scrollDelta = popupDisplaced ? Math.min(0, popupTravel) : delta;
+      const distance = Math.max(0, popupDisplaced ? popupTravel : delta - drag.scrollTop);
+      const scrollTop = Math.max(0, Math.min(
+        body.scrollHeight - body.clientHeight, drag.scrollTop - scrollDelta,
+      ));
+      if (drag.scrollTop > 0 && scrollTop === 0) {
+        drag.reachedTopAt = event.timeStamp;
+        drag.lowestPostGraceDistance = null;
+      }
+      body.scrollTop = scrollTop;
+      drag.scrollTop = scrollTop;
+      drag.lastY = event.clientY;
+      drag.lastMoveAt = event.timeStamp;
+      if (distance !== drag.distance) {
+        drag.dismissDistance ??= dismissalDistance(popup.getBoundingClientRect().height);
+        if (drag.lowestInterruptedDistance !== null) {
+          drag.lowestInterruptedDistance = Math.min(drag.lowestInterruptedDistance, distance);
+        }
+        if (drag.reachedTopAt !== null &&
+            event.timeStamp - drag.reachedTopAt >= LOOKUP_SCROLL_DISMISS_GRACE_MS) {
+          drag.lowestPostGraceDistance = Math.min(drag.lowestPostGraceDistance ?? drag.distance, distance);
+        }
+        movePopup(distance);
+      }
+    };
+    const recordScrollSample = (time) => {
+      const samples = drag.scrollSamples;
+      samples.push({ time, scrollTop: drag.scrollTop });
+      // Keep the sample immediately before the window so we can interpolate its start.
+      while (samples.length > 2 && samples[1].time <= time - LOOKUP_FLING_WINDOW_MS) {
+        samples.shift();
+      }
+    };
+    const estimateScrollVelocity = (samples) => {
+      const [first, second] = samples;
+      if (!second) return 0;
+      const last = samples.at(-1);
+      const start = Math.max(first.time, last.time - LOOKUP_FLING_WINDOW_MS);
+      const startScrollTop = first.scrollTop + (second.scrollTop - first.scrollTop) *
+        (start - first.time) / Math.max(1, second.time - first.time);
+      return (last.scrollTop - startScrollTop) / Math.max(1, last.time - start);
+    };
+    const coast = (velocity) => {
+      const limit = body.scrollHeight - body.clientHeight;
+      let position = body.scrollTop;
+      let lastTime = performance.now();
+      const step = (time) => {
+        scrollFrame = 0;
+        if (!popup.matches(".visible, [open]")) return;
+        const elapsed = Math.min(32, Math.max(0, time - lastTime));
+        lastTime = time;
+        position += velocity * elapsed;
+        body.scrollTop = position;
+        velocity *= Math.exp(-elapsed / 140);
+        if (position > 0 && position < limit && Math.abs(velocity) > 0.02) {
+          scrollFrame = requestAnimationFrame(step);
+        }
+      };
+      scrollFrame = requestAnimationFrame(step);
+    };
 
     header.addEventListener("pointerdown", (event) => {
-      if (!event.isPrimary || event.button !== 0 || drag || animation ||
+      if (!event.isPrimary || event.button !== 0 || drag || settling ||
+          (event.pointerType !== "mouse" && isZoomed()) ||
           event.target.closest("button")) return;
-      drag = { pointerId: event.pointerId, startY: event.clientY, distance: 0 };
+      stopScroll();
+      drag = { target: header, pointerId: event.pointerId, startY: event.clientY, distance: 0 };
       popup.classList.add("popup-dragging");
       header.setPointerCapture(event.pointerId);
     });
-    header.addEventListener("pointermove", (event) => {
+    body.addEventListener("pointerdown", (event) => {
+      if (!event.isPrimary || event.button !== 0) return;
+      const zoomed = isZoomed();
+      const touchOrPen = event.pointerType === "touch" || event.pointerType === "pen";
+      scrollStopPointerId = scrollFrame && touchOrPen && !zoomed ? event.pointerId : null;
+      stopScroll();
+      if (zoomed || event.pointerType === "mouse" || drag || settling?.dismiss) return;
+      const scrollTop = Math.max(0, body.scrollTop);
+      drag = {
+        target: body, pointerId: event.pointerId, startX: event.clientX,
+        lastY: event.clientY, lastMoveAt: event.timeStamp, distance: 0,
+        scrollTop, reachedTopAt: null, lowestPostGraceDistance: null,
+        lowestInterruptedDistance: null, captured: false,
+        scrollSamples: [{ time: event.timeStamp, scrollTop }],
+      };
+    });
+    body.addEventListener("click", (event) => {
+      if (scrollStopPointerId === null || event.detail === 0 ||
+          (event.pointerId > 0 && event.pointerId !== scrollStopPointerId)) return;
+      scrollStopPointerId = null;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }, { capture: true });
+    body.addEventListener("wheel", stopScroll, { passive: true });
+    popup.addEventListener("focusin", stopScroll);
+    popup.addEventListener("keydown", (event) => {
+      if (["Tab", "ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) {
+        stopScroll();
+      }
+    });
+    popup.addEventListener("pointermove", (event) => {
       if (event.pointerId !== drag?.pointerId) return;
-      drag.distance = Math.max(0, event.clientY - drag.startY);
-      popup.style.transform = `translateY(${drag.distance}px)`;
+      if (drag.target === header) {
+        movePopup(Math.max(0, event.clientY - drag.startY));
+        return;
+      }
+
+      const delta = event.clientY - drag.lastY;
+      if (!drag.captured) {
+        if (Math.abs(delta) < Math.max(LOOKUP_DRAG_SLOP_PX, Math.abs(event.clientX - drag.startX))) return;
+        drag.captured = true;
+        body.setPointerCapture(event.pointerId);
+        if (settling) {
+          const transform = getComputedStyle(popup).transform;
+          const distance = transform === "none" ? 0 : new DOMMatrixReadOnly(transform).m42;
+          stopSettling();
+          drag.lowestInterruptedDistance = distance;
+          movePopup(distance);
+        }
+      }
+      updateBodyDrag(event, delta);
+      recordScrollSample(event.timeStamp);
     });
     const finish = (event) => {
+      if (event.type === "pointercancel" && event.pointerId === scrollStopPointerId) {
+        scrollStopPointerId = null;
+      }
       if (event.pointerId !== drag?.pointerId) return;
-      const distance = event.type === "pointerup"
+      // Taking capture on the body can release a descendant's implicit capture.
+      if (event.type === "lostpointercapture" && event.target !== drag.target) return;
+      const released = event.type === "pointerup";
+      const fromBody = drag.target === body;
+      const lastMoveAt = drag.lastMoveAt;
+      if (released && fromBody && drag.captured) {
+        updateBodyDrag(event, event.clientY - drag.lastY);
+      }
+      const distance = released && !fromBody
         ? Math.max(0, event.clientY - drag.startY) : drag.distance;
+      if (fromBody && distance === 0) {
+        let velocity = 0;
+        if (released && drag.captured && event.timeStamp - lastMoveAt < LOOKUP_FLING_WINDOW_MS &&
+            !reducedMotion.matches) {
+          recordScrollSample(event.timeStamp);
+          velocity = estimateScrollVelocity(drag.scrollSamples);
+        }
+        stopDrag();
+        if (!settling) resetPopupPosition();
+        if (Math.abs(velocity) > 0.1) coast(Math.max(-3, Math.min(3, velocity)));
+        return;
+      }
       const height = popup.getBoundingClientRect().height;
-      const dismiss = event.type === "pointerup" &&
-        distance >= Math.min(80, height * 0.18);
-      const pointerId = drag.pointerId;
-      drag = null;
-      if (header.hasPointerCapture(pointerId)) header.releasePointerCapture(pointerId);
-      const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      animation = popup.animate([
+      const continuedPull = !fromBody || drag.reachedTopAt === null ||
+        (drag.lowestPostGraceDistance !== null &&
+          distance >= drag.lowestPostGraceDistance + LOOKUP_DRAG_SLOP_PX);
+      const pulledAfterInterrupt = !fromBody || drag.lowestInterruptedDistance === null ||
+        distance >= drag.lowestInterruptedDistance + LOOKUP_DRAG_SLOP_PX;
+      const threshold = drag.dismissDistance ?? dismissalDistance(height);
+      const dismiss = released && continuedPull && pulledAfterInterrupt && distance >= threshold;
+      stopDrag();
+      const animation = popup.animate([
         { transform: `translateY(${distance}px)` },
         { transform: `translateY(${dismiss ? height + 24 : 0}px)` },
-      ], { duration: reduceMotion ? 0 : 180, easing: "ease-out", fill: "forwards" });
+      ], { duration: reducedMotion.matches ? 0 : 180, easing: "ease-out", fill: "forwards" });
+      settling = { animation, dismiss };
       animation.onfinish = () => {
+        if (settling?.animation !== animation) return;
         if (dismiss) closeButton.click();
-        reset();
+        resetPopupPosition();
       };
     };
-    header.addEventListener("pointerup", finish);
-    header.addEventListener("pointercancel", finish);
-    header.addEventListener("lostpointercapture", finish);
+    popup.addEventListener("pointerup", finish);
+    popup.addEventListener("pointercancel", finish);
+    popup.addEventListener("lostpointercapture", finish);
     closeButton.addEventListener("click", () => queueMicrotask(reset));
     popup.addEventListener("close", reset);
   });
@@ -412,6 +604,21 @@ function createDictionaryPopupRenderer(container, options = {}) {
   let currentResults = [];
   let history = [];
 
+  function start(message = "Loading…") {
+    container.dispatchEvent(new Event(DICTIONARY_LOOKUP_START_EVENT));
+    const loading = document.createElement("div");
+    loading.className = "dictionary-message";
+    loading.textContent = message;
+    container.replaceChildren(loading);
+    return loading;
+  }
+
+  function navigate(results) {
+    container.dispatchEvent(new Event(DICTIONARY_LOOKUP_START_EVENT));
+    currentResults = results;
+    render();
+  }
+
   function render() {
     container.replaceChildren();
     container.scrollTop = 0;
@@ -426,8 +633,7 @@ function createDictionaryPopupRenderer(container, options = {}) {
       back.addEventListener("click", (event) => {
         event.preventDefault();
         event.stopPropagation();
-        currentResults = history.pop();
-        render();
+        navigate(history.pop());
       });
       navigation.appendChild(back);
       container.appendChild(navigation);
@@ -520,9 +726,8 @@ function createDictionaryPopupRenderer(container, options = {}) {
     event.preventDefault();
     event.stopPropagation();
     history.push(currentResults);
-    currentResults = [result];
-    render();
+    navigate([result]);
   });
 
-  return { show, reset };
+  return { start, show, reset };
 }

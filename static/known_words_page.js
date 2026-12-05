@@ -105,11 +105,7 @@ document.addEventListener("DOMContentLoaded", () => {
   async function openLookup(word) {
     const request = ++lookupRequest;
     if (!dialog.open) dialog.showModal();
-    body.replaceChildren();
-    const message = document.createElement("div");
-    message.className = "dictionary-message";
-    message.textContent = "Loading…";
-    body.appendChild(message);
+    const message = renderer.start();
     try {
       await loadKnownDictionary();
       if (request !== lookupRequest) return;

@@ -639,11 +639,7 @@ function lookupSubtitle(e) {
   }
 
   resetUI({ keepSpacer: true });
-  popBody.replaceChildren();
-  const searching = document.createElement("div");
-  searching.className = "dictionary-message";
-  searching.textContent = "Searching...";
-  popBody.appendChild(searching);
+  dictionaryPopupRenderer.start("Searching...");
   popup.classList.add("visible");
   overlay.classList.add("popup-open");
   transcriptPanel?.classList.add("popup-open");

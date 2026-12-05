@@ -256,16 +256,12 @@ function initializeCoverage() {
   async function openLookup(word, pinyin = "") {
     const request = ++lookupRequest;
     if (!lookup.open) lookup.showModal();
-    lookupBody.replaceChildren();
-    const loading = document.createElement("div");
-    loading.className = "dictionary-message";
-    loading.textContent = "Loading…";
-    lookupBody.appendChild(loading);
+    lookupRenderer ||= createDictionaryPopupRenderer(lookupBody);
+    const loading = lookupRenderer.start();
     try {
       const [, generated] = await Promise.all([loadDictionary(), loadItemDictionary()]);
       if (request !== lookupRequest) return;
       replaceGeneratedDictionaryWords(generated.words);
-      lookupRenderer ||= createDictionaryPopupRenderer(lookupBody);
       const result = dictionaryResultForWord(word, pinyin);
       // Keep the known-word action available even for dictionary misses.
       lookupRenderer.show([result || {

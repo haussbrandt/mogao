@@ -130,11 +130,7 @@ bookContent.addEventListener("click", async function (e) {
 
   resetUI({ keepSpacer: true });
   contentContainer.classList.add("has-popup");
-  popBody.replaceChildren();
-  const searching = document.createElement("div");
-  searching.className = "dictionary-message";
-  searching.textContent = "Searching...";
-  popBody.appendChild(searching);
+  dictionaryPopupRenderer.start("Searching...");
   popup.classList.add("visible");
 
   const results = performLookup(textChunk);
