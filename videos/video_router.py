@@ -864,7 +864,7 @@ def download_into_directory(
         [
             sys.executable,
             "-m",
-            "videos.download_media",
+            "videos.video",
             "--no-playlist",
             "--playlist-items",
             "1",
