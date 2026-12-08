@@ -864,7 +864,7 @@ def download_into_directory(
         [
             sys.executable,
             "-m",
-            "yt_dlp",
+            "videos.download_media",
             "--no-playlist",
             "--playlist-items",
             "1",
@@ -878,9 +878,6 @@ def download_into_directory(
             "3",
             "-f",
             f"{video_formats}+bestaudio/best[height<={MAX_DOWNLOAD_HEIGHT}]",
-            # Keep language ahead of codec and resolution ahead of codec for combined formats.
-            "--format-sort",
-            "lang,res,+acodec:mp4a",
             "--merge-output-format",
             "mp4",
             "--no-simulate",
