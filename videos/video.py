@@ -302,30 +302,31 @@ def generate_video(
     ]
     result = run_media_command(cmd, timeout=PROBE_TIMEOUT_SECONDS)
     metadata = json.loads(result.stdout)
-    video_codec = next(
-        (stream.get("codec_name") for stream in metadata["streams"] if stream.get("codec_type") == "video"),
-        None,
+    # Use the same stream for the codec decision and the output mapping.
+    video_stream = max(
+        (stream for stream in metadata["streams"] if stream.get("codec_type") == "video"),
+        key=lambda stream: (
+            not stream.get("disposition", {}).get("attached_pic"),
+            stream.get("disposition", {}).get("default", 0),
+            stream.get("width", 0) * stream.get("height", 0),
+        ),
+        default=None,
     )
+    if video_stream is None:
+        raise ValueError("No video stream found.")
+    stream_maps = ["-map", f"0:{video_stream['index']}"]
     audio_streams = [
         stream for stream in metadata["streams"] if stream.get("codec_type") == "audio"
     ]
-    selected_audio = select_mandarin_audio(audio_streams)
-    audio_input_options = []
+    selected_audio = select_mandarin_audio(audio_streams) or max(
+        audio_streams,
+        key=lambda stream: (stream.get("disposition", {}).get("default", 0), stream.get("channels", 0)),
+        default=None,
+    )
+    audio_codec = None
     if selected_audio is not None:
-        # Discard other audio tracks at the input so FFmpeg can still select
-        # video automatically, including its default and resolution preferences.
-        for stream in audio_streams:
-            if stream["index"] != selected_audio["index"]:
-                audio_input_options.extend([f"-discard:{stream['index']}", "all"])
-        audio_codec = selected_audio.get("codec_name", "")
-    else:
-        # FFmpeg selects audio automatically. Skip the AAC fallback only if
-        # every possible selection is already AAC or there is no audio.
-        audio_codec = (
-            "aac"
-            if all(stream.get("codec_name") == "aac" for stream in audio_streams)
-            else ""
-        )
+        stream_maps.extend(["-map", f"0:{selected_audio['index']}"])
+        audio_codec = selected_audio.get("codec_name")
 
     file_size = metadata["format"]["size"]
     first_stream = next(iter(metadata["streams"]), {})
@@ -365,8 +366,8 @@ def generate_video(
         video_output_path = processing_dir / "video.mp4"
         cover_output_path = processing_dir / "cover.jpg"
         metadata_output_path = processing_dir / "video.pkl"
-        ffmpeg_cmd = ["ffmpeg", *audio_input_options, "-i", path, "-c:v"]
-        if video_codec in PLAYBACK_VIDEO_TAGS:
+        ffmpeg_cmd = ["ffmpeg", "-i", path, *stream_maps, "-c:v"]
+        if video_stream.get("codec_name") in PLAYBACK_VIDEO_TAGS:
             ffmpeg_cmd.append("copy")
         else:
             # Re-encode to H.264
@@ -385,10 +386,19 @@ def generate_video(
             run_media_command(
                 [*ffmpeg_cmd, "-c:a", "copy", *output_options], timeout=TRANSCODE_TIMEOUT_SECONDS,
             )
-        except subprocess.CalledProcessError:
-            if audio_codec == "aac":
+        except subprocess.CalledProcessError as error:
+            # The MP4 muxer reports unsupported codec tags by output stream.
+            # With video mapped first, the selected audio is stream #1.
+            stderr = error.stderr or ""
+            missing_audio_tag = (
+                f"Could not find tag for codec {audio_codec} in stream #1, "
+                "codec not currently supported in container"
+            )
+            experimental_audio = f"{audio_codec} in MP4 support is experimental"
+            if audio_codec in (None, "aac") or not (
+                missing_audio_tag in stderr or experimental_audio in stderr
+            ):
                 raise
-            # Some codecs that FFmpeg can decode cannot be copied into MP4.
             run_media_command(
                 [*ffmpeg_cmd, "-c:a", "aac", "-b:a", "128k", *output_options],
                 timeout=TRANSCODE_TIMEOUT_SECONDS,
