@@ -872,7 +872,10 @@ def download_into_directory(
             "--extractor-retries",
             "3",
             "-f",
-            "bestvideo[height<=1080][vcodec^=avc][ext=mp4]+bestaudio[acodec=aac]/bestvideo[vcodec^=hev][ext=mp4]+bestaudio[acodec=aac]/bestvideo+bestaudio",
+            "bestvideo[height<=1080][vcodec^=avc][ext=mp4]+bestaudio[acodec=aac]/"
+            "bestvideo[vcodec^=hev][ext=mp4]+bestaudio[acodec=aac]/"
+            "bestvideo[vcodec~='^(avc|h264|hev|hvc|vp0?9)']+bestaudio/"
+            "bestvideo+bestaudio",
             "--merge-output-format",
             "mp4",
             "--no-simulate",

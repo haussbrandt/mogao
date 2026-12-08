@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 PROBE_TIMEOUT_SECONDS = 30
 TRANSCODE_TIMEOUT_SECONDS = 2 * 60 * 60
 THUMBNAIL_TIMEOUT_SECONDS = 60
+PLAYBACK_VIDEO_TAGS = {"h264": "avc1", "hevc": "hvc1", "vp9": "vp09"}
 
 _media_processes: set[subprocess.Popen[str]] = set()
 _media_process_lock = threading.RLock()
@@ -203,8 +204,8 @@ def index_video(source: Path) -> dict:
         "ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", source,
     ], timeout=30).stdout)
     video = next((s for s in metadata["streams"] if s["codec_type"] == "video"), None)
-    if not video or video["codec_name"] not in {"h264", "hevc"}:
-        raise ValueError("H.264 or HEVC video is required.")
+    if not video or video["codec_name"] not in PLAYBACK_VIDEO_TAGS:
+        raise ValueError("H.264, HEVC, or VP9 video is required.")
     duration = float(video.get("duration") or metadata["format"]["duration"]) + float(video.get("start_time", 0))
     if not math.isfinite(duration) or duration <= 0:
         raise ValueError("Invalid video duration")
@@ -241,7 +242,7 @@ def index_video(source: Path) -> dict:
     starts = sorted(keyframes)
     if not starts:
         raise ValueError("Video has no seekable keyframes.")
-    tag = "hvc1" if video["codec_name"] == "hevc" else "avc1"
+    tag = PLAYBACK_VIDEO_TAGS[video["codec_name"]]
     segments = [{"number": i + 1, "start": start, "duration": end - start, "tag": tag,
                  "decodeStart": keyframes[start], "decodeOrigin": keyframes[starts[0]]}
                 for i, (start, end) in enumerate(zip(starts, [*starts[1:], video_duration]))]
@@ -257,25 +258,6 @@ def index_video(source: Path) -> dict:
     finally:
         temporary.unlink(missing_ok=True)
     return index
-
-
-def probe_video_codec(path: str | os.PathLike[str]) -> str:
-    result = run_media_command(
-        [
-            "ffprobe",
-            "-v",
-            "error",
-            "-select_streams",
-            "v:0",
-            "-show_entries",
-            "stream=codec_name",
-            "-of",
-            "default=noprint_wrappers=1:nokey=1",
-            path,
-        ],
-        timeout=PROBE_TIMEOUT_SECONDS,
-    )
-    return result.stdout.strip()
 
 
 def select_mandarin_audio(audio_streams: list[dict]) -> dict | None:
@@ -320,6 +302,10 @@ def generate_video(
     ]
     result = run_media_command(cmd, timeout=PROBE_TIMEOUT_SECONDS)
     metadata = json.loads(result.stdout)
+    video_codec = next(
+        (stream.get("codec_name") for stream in metadata["streams"] if stream.get("codec_type") == "video"),
+        None,
+    )
     audio_streams = [
         stream for stream in metadata["streams"] if stream.get("codec_type") == "audio"
     ]
@@ -333,8 +319,8 @@ def generate_video(
                 audio_input_options.extend([f"-discard:{stream['index']}", "all"])
         audio_codec = selected_audio.get("codec_name", "")
     else:
-        # FFmpeg selects audio automatically. Only copy if every possible
-        # selection is AAC; the first track's codec may differ from its choice.
+        # FFmpeg selects audio automatically. Skip the AAC fallback only if
+        # every possible selection is already AAC or there is no audio.
         audio_codec = (
             "aac"
             if all(stream.get("codec_name") == "aac" for stream in audio_streams)
@@ -379,31 +365,12 @@ def generate_video(
         video_output_path = processing_dir / "video.mp4"
         cover_output_path = processing_dir / "cover.jpg"
         metadata_output_path = processing_dir / "video.pkl"
-        video_codec = probe_video_codec(path)
-        if video_codec in ("hevc", "h264"):
-            # Already a Safari-compatible codec — just remux video, no quality loss, can convert audio
-            ffmpeg_cmd = [
-                "ffmpeg",
-                *audio_input_options,
-                "-i",
-                path,
-                "-c:v",
-                "copy",
-                "-c:a",
-                "aac" if audio_codec != "aac" else "copy",
-                "-movflags",
-                "+faststart",
-                "-y",
-                video_output_path,
-            ]
+        ffmpeg_cmd = ["ffmpeg", *audio_input_options, "-i", path, "-c:v"]
+        if video_codec in PLAYBACK_VIDEO_TAGS:
+            ffmpeg_cmd.append("copy")
         else:
             # Re-encode to H.264
-            ffmpeg_cmd = [
-                "ffmpeg",
-                *audio_input_options,
-                "-i",
-                path,
-                "-c:v",
+            ffmpeg_cmd.extend([
                 "libx264",
                 "-crf",
                 "23",
@@ -411,16 +378,21 @@ def generate_video(
                 "veryfast",
                 "-pix_fmt",
                 "yuv420p",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "128k",
-                "-movflags",
-                "+faststart",
-                "-y",
-                video_output_path,
-            ]
-        run_media_command(ffmpeg_cmd, timeout=TRANSCODE_TIMEOUT_SECONDS)
+            ])
+
+        output_options = ["-movflags", "+faststart", "-y", video_output_path]
+        try:
+            run_media_command(
+                [*ffmpeg_cmd, "-c:a", "copy", *output_options], timeout=TRANSCODE_TIMEOUT_SECONDS,
+            )
+        except subprocess.CalledProcessError:
+            if audio_codec == "aac":
+                raise
+            # Some codecs that FFmpeg can decode cannot be copied into MP4.
+            run_media_command(
+                [*ffmpeg_cmd, "-c:a", "aac", "-b:a", "128k", *output_options],
+                timeout=TRANSCODE_TIMEOUT_SECONDS,
+            )
         os.remove(path)
 
         # Generate a thumbnail

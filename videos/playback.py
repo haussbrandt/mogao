@@ -223,7 +223,7 @@ def _remux(source: Path, directory: Path, segment: dict) -> tuple[Path, Path, st
         "-to", f'{segment["start"] + segment["duration"] + 1:.9f}',
         "-map", "0:v:0", "-c:v", "copy", "-an", "-sn", "-dn",
         "-tag:v", segment["tag"], "-avoid_negative_ts", "disabled",
-        "-f", "dash", "-seg_duration", "0.001",
+        "-f", "dash", "-dash_segment_type", "mp4", "-seg_duration", "0.001",
         "-use_template", "1", "-use_timeline", "1", "-init_seg_name", "init.mp4",
         "-media_seg_name", "part-$Number$.m4s", directory / "manifest.mpd",
     ], timeout=120)
