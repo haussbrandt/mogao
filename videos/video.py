@@ -324,9 +324,14 @@ def generate_video(
         default=None,
     )
     audio_codec = None
+    low_rate_mp3 = False
     if selected_audio is not None:
         stream_maps.extend(["-map", f"0:{selected_audio['index']}"])
         audio_codec = selected_audio.get("codec_name")
+        if audio_codec == "mp3":
+            # FFmpeg's MP4 muxer rejects MP3 below 16 kHz by default.
+            sample_rate = str(selected_audio.get("sample_rate", ""))
+            low_rate_mp3 = sample_rate.isdecimal() and 0 < int(sample_rate) < 16000
 
     file_size = metadata["format"]["size"]
     first_stream = next(iter(metadata["streams"]), {})
@@ -382,9 +387,11 @@ def generate_video(
             ])
 
         output_options = ["-movflags", "+faststart", "-y", video_output_path]
+        aac_options = ["-c:a", "aac", "-b:a", "128k"]
+        audio_options = aac_options if low_rate_mp3 else ["-c:a", "copy"]
         try:
             run_media_command(
-                [*ffmpeg_cmd, "-c:a", "copy", *output_options], timeout=TRANSCODE_TIMEOUT_SECONDS,
+                [*ffmpeg_cmd, *audio_options, *output_options], timeout=TRANSCODE_TIMEOUT_SECONDS,
             )
         except subprocess.CalledProcessError as error:
             # The MP4 muxer reports unsupported codec tags by output stream.
@@ -395,12 +402,12 @@ def generate_video(
                 "codec not currently supported in container"
             )
             experimental_audio = f"{audio_codec} in MP4 support is experimental"
-            if audio_codec in (None, "aac") or not (
+            if low_rate_mp3 or audio_codec in (None, "aac") or not (
                 missing_audio_tag in stderr or experimental_audio in stderr
             ):
                 raise
             run_media_command(
-                [*ffmpeg_cmd, "-c:a", "aac", "-b:a", "128k", *output_options],
+                [*ffmpeg_cmd, *aac_options, *output_options],
                 timeout=TRANSCODE_TIMEOUT_SECONDS,
             )
         os.remove(path)
