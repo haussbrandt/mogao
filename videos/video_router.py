@@ -73,6 +73,7 @@ ALLOWED_SUBTITLE_EXTENSIONS = (".srt",)
 CHUNK_UPLOAD_PATH = "video_uploads"
 CHUNK_SIZE = 50 * 1024 * 1024
 PROCESSING_JOB_RETENTION_SECONDS = 60 * 60
+MAX_DOWNLOAD_HEIGHT = 1080
 DOWNLOAD_TIMEOUT_SECONDS = 60 * 60
 DOWNLOAD_INFO_TIMEOUT_SECONDS = 60
 SUBTITLE_DOWNLOAD_TIMEOUT_SECONDS = 5 * 60
@@ -855,6 +856,10 @@ def download_into_directory(
     processing_id: UUID,
     metadata: DownloadMetadata,
 ) -> tuple[str, bool]:
+    video_formats = (
+        "(bestvideo[vcodec~='^(avc|h264)']/bestvideo[vcodec~='^(hev|hvc|h265)']/"
+        f"bestvideo[vcodec~='^vp0?9']/bestvideo)[height<={MAX_DOWNLOAD_HEIGHT}]"
+    )
     run_media_command(
         [
             sys.executable,
@@ -872,7 +877,7 @@ def download_into_directory(
             "--extractor-retries",
             "3",
             "-f",
-            "bestvideo[height<=1080][vcodec^=avc][ext=mp4]+bestaudio[acodec=aac]/bestvideo[vcodec^=hev][ext=mp4]+bestaudio[acodec=aac]/bestvideo+bestaudio",
+            f"{video_formats}+bestaudio/best[height<={MAX_DOWNLOAD_HEIGHT}]",
             "--merge-output-format",
             "mp4",
             "--no-simulate",
