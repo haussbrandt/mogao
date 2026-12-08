@@ -677,7 +677,7 @@ function createDictionaryPopupRenderer(container, options = {}) {
           if (knownButton) head.appendChild(knownButton);
         }
 
-        const action = options.createEntryAction?.({
+        const action = history.length === 0 && options.createEntryAction?.({
           item,
           entry,
           definitionsHTML: buildAnkiDefinitionsHtml(
