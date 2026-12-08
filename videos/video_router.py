@@ -860,7 +860,6 @@ def download_into_directory(
         "(bestvideo[vcodec~='^(avc|h264)']/bestvideo[vcodec~='^(hev|hvc|h265)']/"
         f"bestvideo[vcodec~='^vp0?9']/bestvideo)[height<={MAX_DOWNLOAD_HEIGHT}]"
     )
-    audio_formats = "(bestaudio[acodec~='^(aac|mp4a[.]40[.](2|5|29)$)']/bestaudio)"
     run_media_command(
         [
             sys.executable,
@@ -878,7 +877,10 @@ def download_into_directory(
             "--extractor-retries",
             "3",
             "-f",
-            f"{video_formats}+{audio_formats}",
+            f"{video_formats}+bestaudio/best[height<={MAX_DOWNLOAD_HEIGHT}]",
+            # Keep language ahead of codec and resolution ahead of codec for combined formats.
+            "--format-sort",
+            "lang,res,+acodec:mp4a",
             "--merge-output-format",
             "mp4",
             "--no-simulate",
