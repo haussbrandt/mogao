@@ -233,27 +233,32 @@ def _remux(source: Path, directory: Path, segment: dict) -> tuple[Path, Path, st
         raise HTTPException(422, "Could not read the video codec.")
     codec = representation.attrib.get("codecs") or _hevc_codec(directory / "init.mp4")
     mime = f'video/mp4; codecs="{codec}"'
-    # HEVC seeks can include a preceding random-access picture. Select by
-    # timestamp, not by assuming the first emitted fragment is the target.
+    # HEVC seeks can include a preceding random-access picture. Match the
+    # closest timestamp, allowing for rounding to the DASH time base.
     template = root.find(".//d:SegmentTemplate", _namespace)
     scale = int(template.attrib["timescale"])
     cursor, number = 0, int(template.attrib.get("startNumber", 1))
+    closest_number, closest_distance = None, math.inf
     for item in template.findall("d:SegmentTimeline/d:S", _namespace):
         cursor = int(item.attrib.get("t", cursor))
         for _ in range(int(item.attrib.get("r", 0)) + 1):
-            if abs(cursor / scale - segment["start"]) < 0.00001:
-                fragment = directory / f"part-{number}.m4s"
-                # tfdt is local decode time. All fragments use the first init's
-                # edit list, so preserve each source key packet's DTS relative
-                # to the first key packet, including open-GOP reorder offsets.
-                local_decode = _fragment_decode_time(fragment)
-                shift = round((segment["decodeStart"] - segment["decodeOrigin"]) * scale) - local_decode
-                if shift:
-                    _shift_fragment(fragment, shift)
-                return directory / "init.mp4", fragment, mime
+            distance = abs(cursor / scale - segment["start"])
+            if distance < closest_distance:
+                closest_number, closest_distance = number, distance
             cursor += int(item.attrib["d"])
             number += 1
-    raise HTTPException(422, "Could not locate the requested video keyframe.")
+    if closest_distance > max(0.00001, 1 / scale):
+        raise HTTPException(422, "Could not locate the requested video keyframe.")
+
+    fragment = directory / f"part-{closest_number}.m4s"
+    # tfdt is local decode time. All fragments use the first init's
+    # edit list, so preserve each source key packet's DTS relative
+    # to the first key packet, including open-GOP reorder offsets.
+    local_decode = _fragment_decode_time(fragment)
+    shift = round((segment["decodeStart"] - segment["decodeOrigin"]) * scale) - local_decode
+    if shift:
+        _shift_fragment(fragment, shift)
+    return directory / "init.mp4", fragment, mime
 
 
 def prepare(video_id: UUID) -> dict:
