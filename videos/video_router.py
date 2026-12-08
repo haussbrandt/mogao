@@ -864,7 +864,7 @@ def download_into_directory(
         [
             sys.executable,
             "-m",
-            "videos.video",
+            "yt_dlp",
             "--no-playlist",
             "--playlist-items",
             "1",
