@@ -307,9 +307,7 @@ async def process_book_background(book_id: str, book, resume: bool = False) -> N
     try:
         chunks = _chunk_spine(book.spine)
     except Exception as error:
-        _record_job_failure(
-            job_label, book_id, error, load_book_dict, _save_book_dict
-        )
+        _record_job_failure(job_label, book_id, error, load_book_dict, _save_book_dict)
         return
 
     await _run_dictionary_job(
@@ -443,9 +441,7 @@ async def _run_dictionary_job(
                 state["processed_chunks"] = len(completed)
             state["updated_at"] = datetime.now().isoformat()
             save_state(item_id, state)
-            logger.info(
-                f"{job_label}: {len(completed)}/{total} chunks complete"
-            )
+            logger.info(f"{job_label}: {len(completed)}/{total} chunks complete")
 
         state["status"] = "error" if state["failed_chunks"] else "done"
         state["updated_at"] = datetime.now().isoformat()

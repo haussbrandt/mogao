@@ -22,7 +22,9 @@ logger = logging.getLogger(__name__)
 
 class DictionaryEntry(BaseModel):
     p: str = Field(default="", max_length=256)
-    d: list[Annotated[str, Field(max_length=10000)]] = Field(min_length=1, max_length=128)
+    d: list[Annotated[str, Field(max_length=10000)]] = Field(
+        min_length=1, max_length=128
+    )
 
 
 class WordDefinition(BaseModel):
@@ -105,7 +107,9 @@ def load_local_vocabulary() -> dict:
         ):
             raise ValueError("Invalid local vocabulary file")
         words = {
-            word: WordDefinition.model_validate(raw).model_dump() if raw is not None else None
+            word: WordDefinition.model_validate(raw).model_dump()
+            if raw is not None
+            else None
             for word, raw in sorted(words.items())
         }
         return {"words": words, "revision": revision}
@@ -122,7 +126,11 @@ def write_local_vocabulary(state: dict) -> None:
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=root, prefix=".known-words-", delete=False,
+            mode="w",
+            encoding="utf-8",
+            dir=root,
+            prefix=".known-words-",
+            delete=False,
         ) as file:
             temporary = file.name
             json.dump(state, file, ensure_ascii=False)
@@ -132,7 +140,9 @@ def write_local_vocabulary(state: dict) -> None:
             os.unlink(temporary)
 
 
-def set_local_known(word: str, known: bool, definition: WordDefinition | None = None) -> dict:
+def set_local_known(
+    word: str, known: bool, definition: WordDefinition | None = None
+) -> dict:
     with _lock:
         state = load_local_vocabulary()
         words = state["words"]
@@ -187,7 +197,11 @@ def get_known_word_definitions():
         raise HTTPException(404, "Known words are disabled")
     state = load_local_vocabulary()
     return JSONResponse(
-        {"words": load_known_word_definitions(state),
-         "saved_words": [word for word, entry in state["words"].items() if entry is not None]},
+        {
+            "words": load_known_word_definitions(state),
+            "saved_words": [
+                word for word, entry in state["words"].items() if entry is not None
+            ],
+        },
         headers={"Cache-Control": "no-store"},
     )

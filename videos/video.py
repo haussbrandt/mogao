@@ -152,10 +152,16 @@ def run_media_command(
 
 
 def stream_media_command(
-    command: list[str | os.PathLike[str]], on_line: Callable[[str], None], *, timeout: float
+    command: list[str | os.PathLike[str]],
+    on_line: Callable[[str], None],
+    *,
+    timeout: float,
 ) -> None:
     """Consume stdout incrementally, with the same shutdown/timeout ownership."""
-    with tempfile.TemporaryFile(mode="w+t") as errors, _media_process(command, stderr=errors) as process:
+    with (
+        tempfile.TemporaryFile(mode="w+t") as errors,
+        _media_process(command, stderr=errors) as process,
+    ):
         expired = threading.Event()
 
         def expire():
@@ -175,7 +181,9 @@ def stream_media_command(
                 raise subprocess.TimeoutExpired(command, timeout)
             if process.returncode:
                 errors.seek(0)
-                raise subprocess.CalledProcessError(process.returncode, command, stderr=errors.read(65536))
+                raise subprocess.CalledProcessError(
+                    process.returncode, command, stderr=errors.read(65536)
+                )
         finally:
             timer.cancel()
             timer.join()
@@ -183,7 +191,9 @@ def stream_media_command(
 
 def playback_source_version(source: Path) -> str:
     stat = source.stat()
-    return hashlib.sha256(f"playback-index-1:{stat.st_size}:{stat.st_mtime_ns}".encode()).hexdigest()[:16]
+    return hashlib.sha256(
+        f"playback-index-1:{stat.st_size}:{stat.st_mtime_ns}".encode()
+    ).hexdigest()[:16]
 
 
 def load_playback_index(source: Path) -> dict:
@@ -200,19 +210,28 @@ def index_video(source: Path) -> dict:
     """Persist keyframe metadata without generating video fragments or audio."""
     source = Path(source)
     version = playback_source_version(source)
+    # fmt: off
     metadata = json.loads(run_media_command([
         "ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", source,
     ], timeout=30).stdout)
+    # fmt: on
     video = next((s for s in metadata["streams"] if s["codec_type"] == "video"), None)
     if not video or video["codec_name"] not in PLAYBACK_VIDEO_TAGS:
         raise ValueError("H.264, HEVC, or VP9 video is required.")
-    duration = float(video.get("duration") or metadata["format"]["duration"]) + float(video.get("start_time", 0))
+    duration = float(video.get("duration") or metadata["format"]["duration"]) + float(
+        video.get("start_time", 0)
+    )
     if not math.isfinite(duration) or duration <= 0:
         raise ValueError("Invalid video duration")
     video_duration = duration
-    audio = next((stream for stream in metadata["streams"] if stream["codec_type"] == "audio"), None)
+    audio = next(
+        (stream for stream in metadata["streams"] if stream["codec_type"] == "audio"),
+        None,
+    )
     if audio:
-        audio_end = float(audio.get("duration") or metadata["format"]["duration"]) + float(audio.get("start_time", 0))
+        audio_end = float(
+            audio.get("duration") or metadata["format"]["duration"]
+        ) + float(audio.get("start_time", 0))
         if not math.isfinite(audio_end) or audio_end <= 0:
             raise ValueError("Invalid audio duration")
         duration = max(duration, audio_end)
@@ -222,7 +241,9 @@ def index_video(source: Path) -> dict:
     keyframes = {}
 
     def index_packet(line):
-        packet = dict(field.split("=", 1) for field in line.strip().split("|") if "=" in field)
+        packet = dict(
+            field.split("=", 1) for field in line.strip().split("|") if "=" in field
+        )
         if "K" not in packet.get("flags", ""):
             return
         try:
@@ -234,23 +255,40 @@ def index_video(source: Path) -> dict:
         if pts < video_duration:
             keyframes[max(0, pts)] = dts
 
+    # fmt: off
     stream_media_command([
         "ffprobe", "-v", "error", "-select_streams", "v:0",
         "-show_packets", "-show_entries", "packet=pts_time,dts_time,flags",
         "-of", "compact=p=0", source,
     ], index_packet, timeout=300)
+    # fmt: on
     starts = sorted(keyframes)
     if not starts:
         raise ValueError("Video has no seekable keyframes.")
     tag = PLAYBACK_VIDEO_TAGS[video["codec_name"]]
-    segments = [{"number": i + 1, "start": start, "duration": end - start, "tag": tag,
-                 "decodeStart": keyframes[start], "decodeOrigin": keyframes[starts[0]]}
-                for i, (start, end) in enumerate(zip(starts, [*starts[1:], video_duration]))]
-    index = {"version": version, "duration": duration, "videoDuration": video_duration,
-             "segments": segments, "audio": audio is not None}
+    segments = [
+        {
+            "number": i + 1,
+            "start": start,
+            "duration": end - start,
+            "tag": tag,
+            "decodeStart": keyframes[start],
+            "decodeOrigin": keyframes[starts[0]],
+        }
+        for i, (start, end) in enumerate(zip(starts, [*starts[1:], video_duration]))
+    ]
+    index = {
+        "version": version,
+        "duration": duration,
+        "videoDuration": video_duration,
+        "segments": segments,
+        "audio": audio is not None,
+    }
     if playback_source_version(source) != version:
         raise ValueError("Video changed while indexing")
-    with tempfile.NamedTemporaryFile(mode="w", dir=source.parent, suffix=".tmp", delete=False) as file:
+    with tempfile.NamedTemporaryFile(
+        mode="w", dir=source.parent, suffix=".tmp", delete=False
+    ) as file:
         temporary = Path(file.name)
         json.dump(index, file)
     try:
@@ -267,9 +305,7 @@ def select_mandarin_audio(audio_streams: list[dict]) -> dict | None:
 
     chinese_stream = None
     for stream in audio_streams:
-        language = (
-            stream.get("tags", {}).get("language", "").lower().replace("_", "-")
-        )
+        language = stream.get("tags", {}).get("language", "").lower().replace("_", "-")
         parts = language.split("-")
         if parts[0] == "cmn":
             return stream
@@ -304,7 +340,11 @@ def generate_video(
     metadata = json.loads(result.stdout)
     # Use the same stream for the codec decision and the output mapping.
     video_stream = max(
-        (stream for stream in metadata["streams"] if stream.get("codec_type") == "video"),
+        (
+            stream
+            for stream in metadata["streams"]
+            if stream.get("codec_type") == "video"
+        ),
         key=lambda stream: (
             not stream.get("disposition", {}).get("attached_pic"),
             stream.get("disposition", {}).get("default", 0),
@@ -320,7 +360,10 @@ def generate_video(
     ]
     selected_audio = select_mandarin_audio(audio_streams) or max(
         audio_streams,
-        key=lambda stream: (stream.get("disposition", {}).get("default", 0), stream.get("channels", 0)),
+        key=lambda stream: (
+            stream.get("disposition", {}).get("default", 0),
+            stream.get("channels", 0),
+        ),
         default=None,
     )
     audio_codec = None
@@ -376,22 +419,25 @@ def generate_video(
             ffmpeg_cmd.append("copy")
         else:
             # Re-encode to H.264
-            ffmpeg_cmd.extend([
-                "libx264",
-                "-crf",
-                "23",
-                "-preset",
-                "veryfast",
-                "-pix_fmt",
-                "yuv420p",
-            ])
+            ffmpeg_cmd.extend(
+                [
+                    "libx264",
+                    "-crf",
+                    "23",
+                    "-preset",
+                    "veryfast",
+                    "-pix_fmt",
+                    "yuv420p",
+                ]
+            )
 
         output_options = ["-movflags", "+faststart", "-y", video_output_path]
         aac_options = ["-c:a", "aac", "-b:a", "128k"]
         audio_options = aac_options if low_rate_mp3 else ["-c:a", "copy"]
         try:
             run_media_command(
-                [*ffmpeg_cmd, *audio_options, *output_options], timeout=TRANSCODE_TIMEOUT_SECONDS,
+                [*ffmpeg_cmd, *audio_options, *output_options],
+                timeout=TRANSCODE_TIMEOUT_SECONDS,
             )
         except subprocess.CalledProcessError as error:
             # The MP4 muxer reports unsupported codec tags by output stream.
@@ -402,8 +448,10 @@ def generate_video(
                 "codec not currently supported in container"
             )
             experimental_audio = f"{audio_codec} in MP4 support is experimental"
-            if low_rate_mp3 or audio_codec in (None, "aac") or not (
-                missing_audio_tag in stderr or experimental_audio in stderr
+            if (
+                low_rate_mp3
+                or audio_codec in (None, "aac")
+                or not (missing_audio_tag in stderr or experimental_audio in stderr)
             ):
                 raise
             run_media_command(

@@ -31,10 +31,14 @@ def copy_example(destination: Path) -> None:
 
 def prompt_for_ai_features() -> bool:
     while True:
-        answer = input(
-            "Enable AI features (dictionary generation, text and audio "
-            "postprocessing)? [Y/n] "
-        ).strip().lower()
+        answer = (
+            input(
+                "Enable AI features (dictionary generation, text and audio "
+                "postprocessing)? [Y/n] "
+            )
+            .strip()
+            .lower()
+        )
         if answer in {"", "y", "yes"}:
             return True
         if answer in {"n", "no"}:
@@ -66,10 +70,13 @@ def create_config() -> None:
 def ai_features_enabled() -> bool:
     with CONFIG_PATH.open("rb") as config_file:
         config = tomllib.load(config_file)
-    return any(
-        config["postprocessing"][feature]["enabled"]
-        for feature in ("text", "audio")
-    ) or config["dictionary_generation"]["enabled"]
+    return (
+        any(
+            config["postprocessing"][feature]["enabled"]
+            for feature in ("text", "audio")
+        )
+        or config["dictionary_generation"]["enabled"]
+    )
 
 
 def prompt_for_admin_password() -> str:

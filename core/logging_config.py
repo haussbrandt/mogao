@@ -26,7 +26,7 @@ TAG_COLORS = {
 
 LOG_FORMAT = "%(asctime)s | %(levelprefix)s | [%(tag)s] %(message)s"
 ACCESS_LOG_FORMAT = (
-    '%(asctime)s | %(levelprefix)s | [%(tag)s] '
+    "%(asctime)s | %(levelprefix)s | [%(tag)s] "
     '%(client_addr)s - "%(request_line)s" %(status_code)s'
 )
 LOG_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"

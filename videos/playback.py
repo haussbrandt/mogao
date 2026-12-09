@@ -20,7 +20,12 @@ from fastapi.responses import StreamingResponse, Response
 from core.paths import get_video_path, named_temp_path
 from videos.video import run_media_command, load_playback_index, playback_source_version
 from videos.playback_audio import (
-    SAMPLE_RATE, CHANNELS, FRAME_BYTES, CHUNK_SECONDS, read_chunk, release_session,
+    SAMPLE_RATE,
+    CHANNELS,
+    FRAME_BYTES,
+    CHUNK_SECONDS,
+    read_chunk,
+    release_session,
 )
 
 logger = logging.getLogger(__name__)
@@ -57,7 +62,7 @@ def _box(data: bytes, *path: bytes) -> bytes:
             if size < header or offset + size > len(data):
                 break
             if kind == name:
-                data = data[offset + header:offset + size]
+                data = data[offset + header : offset + size]
                 found = True
                 break
             offset += size
@@ -69,9 +74,19 @@ def _box(data: bytes, *path: bytes) -> bytes:
 def _hevc_codec(init: Path) -> str:
     # ISO/IEC 14496-15 codec string from the actual hvcC record. Some FFmpeg
     # versions leave HEVC's DASH codecs attribute empty.
-    data = _box(init.read_bytes(), b"moov", b"trak", b"mdia", b"minf", b"stbl", b"stsd", b"hvc1", b"hvcC")
+    data = _box(
+        init.read_bytes(),
+        b"moov",
+        b"trak",
+        b"mdia",
+        b"minf",
+        b"stbl",
+        b"stsd",
+        b"hvc1",
+        b"hvcC",
+    )
     profile = " ABC"[data[1] >> 6].strip() + str(data[1] & 31)
-    compatibility = int(f'{int.from_bytes(data[2:6], "big"):032b}'[::-1], 2)
+    compatibility = int(f"{int.from_bytes(data[2:6], 'big'):032b}"[::-1], 2)
     constraints = data[6:12].rstrip(b"\0")
     tier = "H" if data[1] & 32 else "L"
     suffix = "".join(f".{value:02X}" for value in constraints)
@@ -103,6 +118,7 @@ def _shift_fragment(path: Path, shift: int):
     # their initialization edit list. MSE reuses ONE init, so carry that offset
     # into the fragment decode timestamps instead.
     with path.open("r+b") as file:
+
         def boxes(start, end):
             while start + 8 <= end:
                 file.seek(start)
@@ -125,6 +141,7 @@ def _shift_fragment(path: Path, shift: int):
                     file.seek(offset)
                     file.write(struct.pack(fmt, value + shift))
                 start += size
+
         boxes(0, path.stat().st_size)
 
 
@@ -165,9 +182,15 @@ def _prune(keep: Path):
         try:
             video_id = UUID(directory.name.rsplit("-", 1)[0])
             source = get_video_path(video_id, "video.mp4")
-            obsolete = not source.is_file() or source_and_cache(video_id)[1] != directory
+            obsolete = (
+                not source.is_file() or source_and_cache(video_id)[1] != directory
+            )
             manifest = directory / "ready.json"
-            used = manifest.stat().st_mtime if manifest.exists() else directory.stat().st_mtime
+            used = (
+                manifest.stat().st_mtime
+                if manifest.exists()
+                else directory.stat().st_mtime
+            )
             if obsolete:
                 try:
                     shutil.rmtree(directory)
@@ -217,6 +240,7 @@ def remove_video_cache(video_id: UUID):
 def _remux(source: Path, directory: Path, segment: dict) -> tuple[Path, Path, str]:
     # Seek to a keyframe and stop after the next keyframe has flushed this GOP.
     # copyts preserves the original timeline; no full-video copy or re-encode.
+    # fmt: off
     run_media_command([
         "ffmpeg", "-nostdin", "-v", "error", "-y", "-seek_timestamp", "1",
         "-ss", f'{segment["start"] + segment["duration"] / 2:.9f}', "-copyts", "-i", source,
@@ -227,6 +251,7 @@ def _remux(source: Path, directory: Path, segment: dict) -> tuple[Path, Path, st
         "-use_template", "1", "-use_timeline", "1", "-init_seg_name", "init.mp4",
         "-media_seg_name", "part-$Number$.m4s", directory / "manifest.mpd",
     ], timeout=120)
+    # fmt: on
     root = ET.parse(directory / "manifest.mpd").getroot()
     representation = root.find(".//d:Representation", _namespace)
     if representation is None:
@@ -255,7 +280,9 @@ def _remux(source: Path, directory: Path, segment: dict) -> tuple[Path, Path, st
     # edit list, so preserve each source key packet's DTS relative
     # to the first key packet, including open-GOP reorder offsets.
     local_decode = _fragment_decode_time(fragment)
-    shift = round((segment["decodeStart"] - segment["decodeOrigin"]) * scale) - local_decode
+    shift = (
+        round((segment["decodeStart"] - segment["decodeOrigin"]) * scale) - local_decode
+    )
     if shift:
         _shift_fragment(fragment, shift)
     return directory / "init.mp4", fragment, mime
@@ -266,7 +293,10 @@ def prepare(video_id: UUID) -> dict:
     try:
         index = load_playback_index(source)
     except (OSError, ValueError, KeyError, TypeError):
-        raise HTTPException(503, "Playback index missing or invalid. Run python -m scripts.index_video_library.") from None
+        raise HTTPException(
+            503,
+            "Playback index missing or invalid. Run python -m scripts.index_video_library.",
+        ) from None
     with _path_lock(directory):
         manifest_path = directory / "ready.json"
         with _cache_lock:
@@ -282,11 +312,20 @@ def prepare(video_id: UUID) -> dict:
                     init.replace(directory / "init.mp4")
                     fragment.replace(directory / "video-1.m4s")
                     _prune(directory / "video-1.m4s")
-            manifest = {**index, "mime": mime, "chunkSeconds": CHUNK_SECONDS,
-                        "sampleRate": SAMPLE_RATE, "rates": RATES}
+            manifest = {
+                **index,
+                "mime": mime,
+                "chunkSeconds": CHUNK_SECONDS,
+                "sampleRate": SAMPLE_RATE,
+                "rates": RATES,
+            }
             if source_and_cache(video_id)[1] != directory:
-                raise HTTPException(409, "Video changed while preparing playback. Reload the player.")
-            with tempfile.NamedTemporaryFile(mode="w", dir=directory, suffix=".tmp", delete=False) as file:
+                raise HTTPException(
+                    409, "Video changed while preparing playback. Reload the player."
+                )
+            with tempfile.NamedTemporaryFile(
+                mode="w", dir=directory, suffix=".tmp", delete=False
+            ) as file:
                 temporary_manifest = Path(file.name)
                 json.dump(manifest, file)
             try:
@@ -323,7 +362,9 @@ def playback_manifest(video_id: UUID):
 
 
 @router.delete("/{video_id}/audio-session/{session}")
-def close_audio_session(video_id: UUID, session: UUID, generation: int = Query(0, ge=0)):
+def close_audio_session(
+    video_id: UUID, session: UUID, generation: int = Query(0, ge=0)
+):
     release_session(session, generation)
     return Response(status_code=204)
 
@@ -344,7 +385,9 @@ def _open_video(video_id: UUID, version: str, number: int):
                 return file
         source, _ = source_and_cache(video_id)
         with _jobs, tempfile.TemporaryDirectory(prefix="mogao-fragment-") as temporary:
-            init, fragment, _ = _remux(source, Path(temporary), manifest["segments"][max(0, number - 1)])
+            init, fragment, _ = _remux(
+                source, Path(temporary), manifest["segments"][max(0, number - 1)]
+            )
             with _cache_lock:
                 (init if number == 0 else fragment).replace(path)
                 file = path.open("rb")
@@ -359,28 +402,65 @@ def _open_video(video_id: UUID, version: str, number: int):
 @router.get("/{video_id}/{version}/video/{number}")
 def video_segment(video_id: UUID, version: str, number: int):
     file = _open_video(video_id, version, number)
+
     def body():
         with file:
             while data := file.read(65536):
                 yield data
-    return StreamingResponse(body(), media_type="video/mp4", headers={
-        "Cache-Control": "private, no-transform", "Content-Encoding": "identity",
-    })
+
+    return StreamingResponse(
+        body(),
+        media_type="video/mp4",
+        headers={
+            "Cache-Control": "private, no-transform",
+            "Content-Encoding": "identity",
+        },
+    )
 
 
 @router.get("/{video_id}/{version}/audio/{chunk}")
-def audio_chunk(video_id: UUID, version: str, chunk: int, rate: float = Query(1),
-                session: UUID = Query(...), generation: int = Query(0, ge=0), origin: int = Query(0, ge=0)):
+def audio_chunk(
+    video_id: UUID,
+    version: str,
+    chunk: int,
+    rate: float = Query(1),
+    session: UUID = Query(...),
+    generation: int = Query(0, ge=0),
+    origin: int = Query(0, ge=0),
+):
     if rate not in RATES:
         raise HTTPException(422, "Unsupported playback speed")
     _, manifest = prepared_cache(video_id, version)
-    if not manifest["audio"] or chunk < origin or chunk >= math.ceil(manifest["duration"] / CHUNK_SECONDS):
+    if (
+        not manifest["audio"]
+        or chunk < origin
+        or chunk >= math.ceil(manifest["duration"] / CHUNK_SECONDS)
+    ):
         raise HTTPException(404, "Audio chunk not found")
     source, _ = source_and_cache(video_id)
-    data = read_chunk(session, source, version, generation, origin, rate, manifest["duration"], chunk)
-    header = struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + len(data), b"WAVE", b"fmt ",
-                         16, 1, CHANNELS, SAMPLE_RATE, SAMPLE_RATE * FRAME_BYTES,
-                         FRAME_BYTES, 16, b"data", len(data))
-    return Response(header + data, media_type="audio/wav", headers={
-        "Cache-Control": "no-store",
-    })
+    data = read_chunk(
+        session, source, version, generation, origin, rate, manifest["duration"], chunk
+    )
+    header = struct.pack(
+        "<4sI4s4sIHHIIHH4sI",
+        b"RIFF",
+        36 + len(data),
+        b"WAVE",
+        b"fmt ",
+        16,
+        1,
+        CHANNELS,
+        SAMPLE_RATE,
+        SAMPLE_RATE * FRAME_BYTES,
+        FRAME_BYTES,
+        16,
+        b"data",
+        len(data),
+    )
+    return Response(
+        header + data,
+        media_type="audio/wav",
+        headers={
+            "Cache-Control": "no-store",
+        },
+    )

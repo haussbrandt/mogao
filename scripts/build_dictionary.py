@@ -24,12 +24,9 @@ DEFAULT_OUTPUT = PROJECT_ROOT / "static" / "dict.json"
 # CC-CEDICT's verified MDBG download forbids scripted access. The project
 # editor provides this machine-readable, non-verified export under the same
 # CC BY-SA 4.0 license.
-DEFAULT_CEDICT_URL = (
-    "https://cc-cedict.org/editor/editor_export_cedict.php?c=zip"
-)
+DEFAULT_CEDICT_URL = "https://cc-cedict.org/editor/editor_export_cedict.php?c=zip"
 DEFAULT_BCC_URL = (
-    "https://bcc.blcu.edu.cn/api/datasets/"
-    "multi_domain_total_word_freq.txt/download"
+    "https://bcc.blcu.edu.cn/api/datasets/multi_domain_total_word_freq.txt/download"
 )
 DEFAULT_SUBTLEX_URL = "https://doi.org/10.1371/journal.pone.0010729.s002"
 
@@ -38,9 +35,7 @@ MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024
 USER_AGENT = "Mogao dictionary builder"
 
 PINYIN_SYLLABLE_RE = re.compile(r"([a-zA-Zü:]+)([1-5])")
-CEDICT_ENTRY_RE = re.compile(
-    r"(\S+)\s+(\S+)\s+\[\[?(.*?)\]\]?\s+/(.*)/"
-)
+CEDICT_ENTRY_RE = re.compile(r"(\S+)\s+(\S+)\s+\[\[?(.*?)\]\]?\s+/(.*)/")
 VARIANT_REFERENCE_RE = re.compile(
     r"(?:.*\s)?variant of\s+([^\s\[\]]+)\[([^\]]+)\]", re.IGNORECASE
 )
@@ -138,9 +133,7 @@ def _select_archive_member(
     if len(members) == 1:
         return members[0]
     available = ", ".join(name for name, _ in members)
-    raise ValueError(
-        f"Could not identify {description} in archive; found: {available}"
-    )
+    raise ValueError(f"Could not identify {description} in archive; found: {available}")
 
 
 def cedict_text(data: bytes) -> str:
@@ -224,9 +217,7 @@ def load_bcc_frequency(source: str, valid_terms: set[str]) -> dict[str, int]:
         logger.info("Using BCC archive member %s", name)
 
     reader = csv.DictReader(io.StringIO(data.decode("utf-8-sig")))
-    if reader.fieldnames is None or not {"token", "count"}.issubset(
-        reader.fieldnames
-    ):
+    if reader.fieldnames is None or not {"token", "count"}.issubset(reader.fieldnames):
         raise ValueError("BCC data must contain token and count columns")
 
     counts: dict[str, int] = {}
@@ -494,10 +485,7 @@ def parse_args() -> argparse.Namespace:
         action="append",
         default=[],
         metavar="SOURCE",
-        help=(
-            "add a Yomitan term-meta JSON file, directory, or ZIP; "
-            "may be repeated"
-        ),
+        help=("add a Yomitan term-meta JSON file, directory, or ZIP; may be repeated"),
     )
     parser.add_argument(
         "--output",

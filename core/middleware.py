@@ -72,7 +72,9 @@ class PlaybackGZipMiddleware(GZipMiddleware):
     _video_fragment = re.compile(r"/video/stream/playback/[^/]+/[^/]+/video/[0-9]+")
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] == "http" and self._video_fragment.fullmatch(get_route_path(scope)):
+        if scope["type"] == "http" and self._video_fragment.fullmatch(
+            get_route_path(scope)
+        ):
             # Even Content-Encoding: identity leaves headers buffered by gzip.
             # A disconnect before the first chunk then makes BaseHTTPMiddleware
             # report "No response returned." Authentication still wraps us.
