@@ -247,7 +247,7 @@ def _remux(source: Path, directory: Path, segment: dict) -> tuple[Path, Path, st
                 closest_number, closest_distance = number, distance
             cursor += int(item.attrib["d"])
             number += 1
-    if closest_distance > max(0.00001, 1 / scale):
+    if closest_distance > 1 / scale:
         raise HTTPException(422, "Could not locate the requested video keyframe.")
 
     fragment = directory / f"part-{closest_number}.m4s"
