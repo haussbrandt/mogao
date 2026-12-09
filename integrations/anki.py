@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 from functools import lru_cache
+from html import escape, unescape
 
 import ffmpeg
 import requests
@@ -72,6 +73,17 @@ u {
   text-decoration-thickness: 3px;
 }
 """
+
+
+def underline_anki_word(sentence: str, word: str) -> str:
+    if not word:
+        return escape(sentence, quote=False)
+    separator = f"<u>{escape(word, quote=False)}</u>"
+    return separator.join(escape(part, quote=False) for part in sentence.split(word))
+
+
+def plain_anki_sentence(sentence: str) -> str:
+    return unescape(sentence.replace("<u>", "").replace("</u>", ""))
 
 
 class Postprocessor:
@@ -242,29 +254,29 @@ class Postprocessor:
         try:
             cards = await call_anki_async("cardsInfo", cards=card_ids)
             card_ids_by_note = {}
-            batch_data = []
+            batch_data_by_note = {}
             for card in cards:
                 note_id = card["note"]
                 card_ids_by_note.setdefault(note_id, set()).add(card["cardId"])
-                batch_data.append(
-                    {
-                        "id": note_id,
-                        "source_text": card["fields"][settings.anki.fields.sentence][
-                            "value"
-                        ],
-                        "source_word": card["fields"][settings.anki.fields.word][
-                            "value"
-                        ],
-                    }
-                )
+                fields = card["fields"]
+                batch_data_by_note[note_id] = {
+                    "id": note_id,
+                    "source_text": plain_anki_sentence(
+                        fields[settings.anki.fields.sentence]["value"]
+                    ),
+                    "source_word": fields[settings.anki.fields.word]["value"],
+                }
             api_key = os.environ["POSTPROCESSING_API_KEY"]
-            results = await call_llm_batch(api_key, batch_data)
+            results = await call_llm_batch(api_key, list(batch_data_by_note.values()))
             for result in results:
                 try:
                     note_id = result["id"]
+                    source = batch_data_by_note[note_id]
 
                     fields = {
-                        settings.anki.fields.sentence: result["formatted_sentence"],
+                        settings.anki.fields.sentence: underline_anki_word(
+                            source["source_text"], source["source_word"]
+                        ),
                         settings.anki.fields.sentence_pinyin: result["sentence_pinyin"],
                         settings.anki.fields.sentence_meaning: result[
                             "sentence_meaning"
@@ -334,7 +346,7 @@ class Postprocessor:
                 source_text = card["fields"][settings.anki.fields.sentence]["value"]
                 source_word = card["fields"][settings.anki.fields.word]["value"]
                 logger.info(f"Adding audio to Anki note {note_id}")
-                sentence_clean = source_text.replace("<u>", "").replace("</u>", "")
+                sentence_clean = plain_anki_sentence(source_text)
                 response = self.call_elevenlabs_api(sentence_clean)
                 audio64 = response.audio_base_64
 
@@ -415,13 +427,11 @@ _POSTPROCESSING_RESPONSE_SCHEMA = {
                     "id": {"type": "integer"},
                     "sentence_meaning": {"type": "string"},
                     "sentence_pinyin": {"type": "string"},
-                    "formatted_sentence": {"type": "string"},
                 },
                 "required": [
                     "id",
                     "sentence_meaning",
                     "sentence_pinyin",
-                    "formatted_sentence",
                 ],
                 "additionalProperties": False,
             },
@@ -433,11 +443,9 @@ _POSTPROCESSING_RESPONSE_SCHEMA = {
 
 
 async def call_llm_batch(api_key, batch_data):
-    # TODO: This prompt is kind of dumb, but it works
-    prompt_template = 'You are an expert Chinese language tutor. Analyze the following sentence and provide its English meaning, pinyin transcription and underline each occurence of the word using <u> and </u>. The sentence is: "{source_text}"\nThe word is "{source_word}"'
     system_prompt = (
-        f"You are a helpful assistant. Process the following list of items.\n"
-        f"For each item, apply this logic: {prompt_template}\n\n"
+        "You are an expert Chinese language tutor. For each item, return its id, "
+        "the English meaning of source_text and its pinyin transcription.\n\n"
         f"Input Data (JSON): {json.dumps(batch_data, ensure_ascii=False)}"
     )
     try:

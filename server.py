@@ -53,6 +53,7 @@ from integrations.anki import (
     ensure_anki_available,
     get_anki_word_sets,
     get_suspended_anki_words,
+    underline_anki_word,
     validate_anki_configuration,
 )
 from integrations.llm_processor import (
@@ -232,7 +233,7 @@ async def create_new_anki_card(data: NewCardRequest):
         "fields": {
             settings.anki.fields.word: data.word,
             settings.anki.fields.pinyin: data.pinyin,
-            settings.anki.fields.sentence: data.sentence,
+            settings.anki.fields.sentence: underline_anki_word(data.sentence, data.word),
             settings.anki.fields.meaning: data.definitions,
         },
         "tags": tags,
