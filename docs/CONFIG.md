@@ -97,8 +97,7 @@ project root); absolute paths are used as given.
 
 ## Text postprocessing
 
-Text postprocessing enriches Anki notes with sentence pinyin, translation, and
-word highlighting. It requires `anki.enabled = true`. When enabled, set
+Text postprocessing enriches Anki notes with sentence pinyin and translation. It requires `anki.enabled = true`. When enabled, set
 `POSTPROCESSING_API_KEY` in `.env`.
 
 | Field | Type | Description |
@@ -106,7 +105,7 @@ word highlighting. It requires `anki.enabled = true`. When enabled, set
 | `postprocessing.text.enabled` | Boolean | Enables LLM processing of newly created Anki notes. |
 | `postprocessing.text.base_url` | String | OpenAI-compatible API base URL. Mogao appends `/chat/completions` unless it is already present. |
 | `postprocessing.text.llm` | String | Model identifier sent to that API. |
-| `postprocessing.text.batch_size` | Positive integer | Number of waiting cards that triggers a processing batch. |
+| `postprocessing.text.batch_size` | Positive integer | Number of waiting cards that triggers a processing batch. I mainly added it, because initially I was using a free API that had a daily limit of requests, so I was staying under the limit by processing multiple cards at a time. This is probably not necessary in any other case. |
 | `postprocessing.text.timeout` | Positive integer | Maximum wait, in seconds, before processing waiting cards even if the batch size has not been reached. This is a batching timer, not the API request timeout. |
 
 ## Audio postprocessing
@@ -132,5 +131,5 @@ from those used for text postprocessing.
 | `dictionary_generation.enabled` | Boolean | Enables supplemental dictionary generation for books and videos. |
 | `dictionary_generation.base_url` | String | OpenAI-compatible API base URL. Mogao appends `/chat/completions` unless it is already present. |
 | `dictionary_generation.llm` | String | Model identifier sent to that API. |
-| `dictionary_generation.chunk_size` | Positive integer | Approximate number of Chinese characters grouped into each book or subtitle request. A single chapter or subtitle line may make a chunk larger. |
-| `dictionary_generation.requests_per_minute` | Positive integer | Rate limit for dictionary generation requests, shared across concurrent jobs. |
+| `dictionary_generation.chunk_size` | Positive integer | Approximate number of Chinese characters grouped into each book or subtitle request. A single chapter or subtitle line may make a chunk larger. This may need tweaking. From my observations, when it was set too high, the model would skip a lot of vocabulary we would like it to define and when it was set too low, it was picking very common words. |
+| `dictionary_generation.requests_per_minute` | Positive integer | Rate limit for dictionary generation requests, shared across concurrent jobs. This was added, because the API I was using had a pretty low limit of RPM. |
