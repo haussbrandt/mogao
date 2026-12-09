@@ -75,14 +75,14 @@ u {
 """
 
 
-def underline_anki_word(sentence: str, word: str) -> str:
+def underline_word(sentence: str, word: str) -> str:
     if not word:
         return escape(sentence, quote=False)
     separator = f"<u>{escape(word, quote=False)}</u>"
     return separator.join(escape(part, quote=False) for part in sentence.split(word))
 
 
-def plain_anki_sentence(sentence: str) -> str:
+def remove_underline(sentence: str) -> str:
     return unescape(sentence.replace("<u>", "").replace("</u>", ""))
 
 
@@ -178,7 +178,10 @@ class Postprocessor:
                 time_since_last = current_time - self.last_timer_reset
                 cooldown_active = time.monotonic() < self.text_retry_at
                 if processing_card_ids and cooldown_active and not force:
-                    if self.next_run_at is None or self.next_run_at < self.text_retry_at:
+                    if (
+                        self.next_run_at is None
+                        or self.next_run_at < self.text_retry_at
+                    ):
                         self._schedule_text_timer()
                     logger.info("LLM cooldown active; postponing card postprocessing")
                 elif processing_card_ids and (
@@ -261,7 +264,7 @@ class Postprocessor:
                 fields = card["fields"]
                 batch_data_by_note[note_id] = {
                     "id": note_id,
-                    "source_text": plain_anki_sentence(
+                    "source_text": remove_underline(
                         fields[settings.anki.fields.sentence]["value"]
                     ),
                     "source_word": fields[settings.anki.fields.word]["value"],
@@ -274,7 +277,7 @@ class Postprocessor:
                     source = batch_data_by_note[note_id]
 
                     fields = {
-                        settings.anki.fields.sentence: underline_anki_word(
+                        settings.anki.fields.sentence: underline_word(
                             source["source_text"], source["source_word"]
                         ),
                         settings.anki.fields.sentence_pinyin: result["sentence_pinyin"],
@@ -291,9 +294,7 @@ class Postprocessor:
                         notes=[note_id],
                         tags=settings.anki.tags.needs_processing,
                     )
-                    failed_card_ids.difference_update(
-                        card_ids_by_note.get(note_id, ())
-                    )
+                    failed_card_ids.difference_update(card_ids_by_note.get(note_id, ()))
                     logger.info(f"Processed Anki note {note_id}")
                 except Exception:
                     logger.exception("Failed to postprocess an Anki note")
@@ -346,7 +347,7 @@ class Postprocessor:
                 source_text = card["fields"][settings.anki.fields.sentence]["value"]
                 source_word = card["fields"][settings.anki.fields.word]["value"]
                 logger.info(f"Adding audio to Anki note {note_id}")
-                sentence_clean = plain_anki_sentence(source_text)
+                sentence_clean = remove_underline(source_text)
                 response = self.call_elevenlabs_api(sentence_clean)
                 audio64 = response.audio_base_64
 
@@ -458,9 +459,7 @@ async def call_llm_batch(api_key, batch_data):
             schema_name="postprocessed_cards",
             timeout=60,
         )
-        if not isinstance(result, dict) or not isinstance(
-            result.get("results"), list
-        ):
+        if not isinstance(result, dict) or not isinstance(result.get("results"), list):
             raise LLMResponseError("LLM response did not contain a results array")
         return result["results"]
     except Exception as error:
@@ -707,9 +706,7 @@ def _get_anki_result(
     action: str, *, request_timeout=ANKI_REQUEST_TIMEOUT_SECONDS, **params
 ):
     try:
-        response = call_anki(
-            action, request_timeout=request_timeout, **params
-        )
+        response = call_anki(action, request_timeout=request_timeout, **params)
         response.raise_for_status()
         payload = response.json()
     except (requests.RequestException, ValueError) as error:
@@ -720,9 +717,7 @@ def _get_anki_result(
             f"AnkiConnect action {action!r} returned an invalid response"
         )
     if payload.get("error") is not None:
-        raise RuntimeError(
-            f"AnkiConnect action {action!r} failed: {payload['error']}"
-        )
+        raise RuntimeError(f"AnkiConnect action {action!r} failed: {payload['error']}")
     if "result" not in payload:
         raise RuntimeError(
             f"AnkiConnect action {action!r} returned an invalid response"
@@ -737,14 +732,10 @@ def _quote_anki_search_value(value: str) -> str:
     return f'"{escaped_value}"'
 
 
-def _build_anki_filter_query(
-    decks: tuple[str, ...], tags: tuple[str, ...]
-) -> str:
+def _build_anki_filter_query(decks: tuple[str, ...], tags: tuple[str, ...]) -> str:
     filters = []
     for filter_name, values in (("deck", decks), ("tag", tags)):
-        terms = [
-            f"{filter_name}:{_quote_anki_search_value(value)}" for value in values
-        ]
+        terms = [f"{filter_name}:{_quote_anki_search_value(value)}" for value in values]
         if len(terms) == 1:
             filters.append(terms[0])
         elif terms:

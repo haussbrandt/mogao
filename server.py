@@ -33,18 +33,20 @@ from books.library import (
     save_settings,
 )
 from core.config import settings
-from videos.playback_audio import manage_audio_streams
 from core.coverage import (
     manage_coverage_jobs,
     refresh_coverage,
     remember_created_word,
     request_library_sync,
-    router as coverage_router,
     saved_library,
 )
+from core.coverage import (
+    router as coverage_router,
+)
 from core.dependencies import postprocessor, templates
+from core.known_words import load_local_vocabulary
+from core.known_words import router as known_words_router
 from core.middleware import AuthMiddleware, PlaybackGZipMiddleware
-from core.known_words import load_local_vocabulary, router as known_words_router
 from core.paths import get_book_path, get_book_progress_path, unique_temp_path
 from core.status import build_status
 from integrations.anki import (
@@ -53,7 +55,7 @@ from integrations.anki import (
     ensure_anki_available,
     get_anki_word_sets,
     get_suspended_anki_words,
-    underline_anki_word,
+    underline_word,
     validate_anki_configuration,
 )
 from integrations.llm_processor import (
@@ -64,6 +66,7 @@ from integrations.llm_processor import (
     schedule_video_dictionary_retry,
 )
 from videos import video_router
+from videos.playback_audio import manage_audio_streams
 from videos.video import manage_media_processes
 
 logger = logging.getLogger(__name__)
@@ -233,7 +236,7 @@ async def create_new_anki_card(data: NewCardRequest):
         "fields": {
             settings.anki.fields.word: data.word,
             settings.anki.fields.pinyin: data.pinyin,
-            settings.anki.fields.sentence: underline_anki_word(data.sentence, data.word),
+            settings.anki.fields.sentence: underline_word(data.sentence, data.word),
             settings.anki.fields.meaning: data.definitions,
         },
         "tags": tags,
@@ -280,9 +283,7 @@ async def library_view(request: Request):
                     else 0
                 )
 
-                cover_image = os.path.basename(
-                    getattr(book, "cover_image", None) or ""
-                )
+                cover_image = os.path.basename(getattr(book, "cover_image", None) or "")
                 cover_path = get_book_path(item, "images", cover_image)
                 cover_url = (
                     f"/read/{item}/images/{cover_image}"
@@ -392,8 +393,7 @@ async def _run_postprocessing_from_status() -> None:
 @app.post("/status/postprocessing/run")
 async def run_postprocessing_now(request: Request):
     postprocessing_enabled = settings.anki.enabled and (
-        settings.postprocessing.text.enabled
-        or settings.postprocessing.audio.enabled
+        settings.postprocessing.text.enabled or settings.postprocessing.audio.enabled
     )
     if not postprocessing_enabled:
         logger.warning(
@@ -563,7 +563,9 @@ async def read_chapter(request: Request, book_id: UUID, chapter_index: int):
             "deck_words": list(deck_words),
             "suspended_words": list(suspended_words),
             "known_words": list(known_words),
-            "local_vocabulary": load_local_vocabulary() if settings.anki.enabled else {"words": {}, "revision": 0},
+            "local_vocabulary": load_local_vocabulary()
+            if settings.anki.enabled
+            else {"words": {}, "revision": 0},
             "anki_enabled": settings.anki.enabled,
         },
     )
