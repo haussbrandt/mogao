@@ -274,12 +274,9 @@ class Postprocessor:
             for result in results:
                 try:
                     note_id = result["id"]
-                    source = batch_data_by_note[note_id]
+                    note_card_ids = card_ids_by_note[note_id]
 
                     fields = {
-                        settings.anki.fields.sentence: underline_word(
-                            source["source_text"], source["source_word"]
-                        ),
                         settings.anki.fields.sentence_pinyin: result["sentence_pinyin"],
                         settings.anki.fields.sentence_meaning: result[
                             "sentence_meaning"
@@ -294,7 +291,7 @@ class Postprocessor:
                         notes=[note_id],
                         tags=settings.anki.tags.needs_processing,
                     )
-                    failed_card_ids.difference_update(card_ids_by_note.get(note_id, ()))
+                    failed_card_ids.difference_update(note_card_ids)
                     logger.info(f"Processed Anki note {note_id}")
                 except Exception:
                     logger.exception("Failed to postprocess an Anki note")
