@@ -32,8 +32,8 @@ from core.coverage import (
     saved_library,
     vocabulary_changed,
 )
-from core.known_words import load_local_vocabulary
 from core.dependencies import postprocessor, templates
+from core.known_words import load_local_vocabulary
 from core.paths import (
     get_video_dict_path,
     get_video_path,
@@ -45,14 +45,22 @@ from integrations.anki import (
     delete_suspended_anki_word,
     get_anki_word_sets,
     get_suspended_anki_words,
+    underline_word,
 )
 from integrations.llm_processor import (
     cancel_video_dictionary_job,
     load_video_dict,
     schedule_video_dictionary_job,
 )
-from videos.video import Video, cut_audio, generate_video, run_media_command, take_screenshot
-from videos.playback import RATES, router as playback_router, remove_video_cache
+from videos.playback import RATES, remove_video_cache
+from videos.playback import router as playback_router
+from videos.video import (
+    Video,
+    cut_audio,
+    generate_video,
+    run_media_command,
+    take_screenshot,
+)
 from videos.video_library import (
     load_video_cached,
     load_video_progress,
@@ -155,8 +163,7 @@ def snapshot_processing_jobs() -> dict[UUID, dict]:
     prune_processing_jobs()
     with processing_jobs_lock:
         return {
-            processing_id: job.copy()
-            for processing_id, job in processing_jobs.items()
+            processing_id: job.copy() for processing_id, job in processing_jobs.items()
         }
 
 
@@ -265,7 +272,7 @@ async def create_new_anki_card_from_video(data: NewCardFromVideoRequest):
         "fields": {
             settings.anki.fields.word: data.word,
             settings.anki.fields.pinyin: data.pinyin,
-            settings.anki.fields.sentence: data.sentence,
+            settings.anki.fields.sentence: underline_word(data.sentence, data.word),
             settings.anki.fields.meaning: data.definitions,
         },
         "audio": [
@@ -437,9 +444,7 @@ async def complete_chunk_upload(upload_id: UUID, background_tasks: BackgroundTas
         raise HTTPException(status_code=500, detail="Failed to assemble video upload")
 
     shutil.rmtree(upload_dir)
-    write_processing_status(
-        upload_id, "processing", title=metadata["filename"]
-    )
+    write_processing_status(upload_id, "processing", title=metadata["filename"])
     background_tasks.add_task(
         process_chunked_video, temp_filename, metadata["filename"], upload_id
     )
@@ -758,9 +763,7 @@ def extract_download_metadata(url: str) -> DownloadMetadata:
     followed_urls = set()
     for _ in range(20):
         info = _first_video_info(info)
-        if info.get("_type") not in {"url", "url_transparent"} or info.get(
-            "formats"
-        ):
+        if info.get("_type") not in {"url", "url_transparent"} or info.get("formats"):
             break
         next_url = str(info.get("url") or "").strip()
         if not next_url or next_url in followed_urls:
@@ -1087,14 +1090,17 @@ async def watch_video(request: Request, video_id: UUID):
             "subtitle_loop": preferences.get("subtitle_loop") is True,
             "controls_below": preferences.get("controls_layout") == "below",
             "gap_mode": preferences.get("gap_mode")
-            if preferences.get("gap_mode") in ("normal", "fast", "skip") else "normal",
+            if preferences.get("gap_mode") in ("normal", "fast", "skip")
+            else "normal",
             "has_subtitles": has_subtitles,
             "transcript_mode": has_subtitles
             and preferences.get("subtitle_mode") == "transcript",
             "deck_words": list(deck_words),
             "suspended_words": list(suspended_words),
             "known_words": list(known_words),
-            "local_vocabulary": load_local_vocabulary() if settings.anki.enabled else {"words": {}, "revision": 0},
+            "local_vocabulary": load_local_vocabulary()
+            if settings.anki.enabled
+            else {"words": {}, "revision": 0},
             "anki_enabled": settings.anki.enabled,
             "video_base_path": VIDEO_BASE_PATH,
         },
@@ -1137,7 +1143,9 @@ class SaveVideoPlaybackRateRequest(BaseModel):
     @classmethod
     def supported_rate(cls, value: float) -> float:
         if value not in RATES:
-            raise ValueError("Playback speed must be between 0.5 and 2 in steps of 0.05")
+            raise ValueError(
+                "Playback speed must be between 0.5 and 2 in steps of 0.05"
+            )
         return value
 
 
@@ -1151,7 +1159,9 @@ class SaveVideoSubtitlePlaybackRequest(BaseModel):
 async def save_video_subtitle_playback_api(data: SaveVideoSubtitlePlaybackRequest):
     current_settings = load_video_settings()
     current_settings.update(
-        autopause=data.autopause, gap_mode=data.gap_mode, subtitle_loop=data.subtitle_loop
+        autopause=data.autopause,
+        gap_mode=data.gap_mode,
+        subtitle_loop=data.subtitle_loop,
     )
     save_video_settings(current_settings)
     return {"status": "ok"}
@@ -1227,9 +1237,7 @@ async def video_library_view(request: Request):
                         "duration_display": format_video_duration(duration),
                         "character_count": getattr(video, "character_count", 0),
                         "tagged_cards_count": len(tagged_card_ids),
-                        "cover_url": (
-                            f"{VIDEO_BASE_PATH}/{item}/{video.cover_image}"
-                        ),
+                        "cover_url": (f"{VIDEO_BASE_PATH}/{item}/{video.cover_image}"),
                         "processed_at": video.processed_at,
                         "last_watch_time": last_watch_time,
                     }
