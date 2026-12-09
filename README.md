@@ -48,7 +48,9 @@ By default, Mogao will create a new note type and deck for you. You can modify c
 
 ## Design philosophy
 
-Mogao was created with the intention of making a tool specifically tailored to my needs. That's why you won't find a settings page with themes, fonts and margin sizes, or support for Japanese here. If there is a choice to be made, it's already been made and it's the only way to use the app (barring a few config settings before startup). And if these choices are the same ones you'd make, Mogao is perfect for you. The only choice left is the most important one: which book to read.
+Mogao was created with the intention of making a tool specifically tailored to my needs. It intentionally doesn't provide too many customization options and tries to use sane defaults instead.
+
+The goal is to make looking up words in a dictionary and creating Anki flashcards from media as frictionless as possible on the target mobile devices (see below). That means one click lookup, one click flashcard creation and instant Anki sync with no manual action required. This comes at a price of some initial setup difficulty and a requirement for hosting the server on a general-purpose computer. The other features like the vocabulary coverage analysis are extras that were developed as natural extensions of the existing app.
 
 The target devices are the ones I use: an Android phone with Chrome for reading books and an iPad with Safari for watching videos, and while Mogao works on other devices such as PCs too, it's not trying to optimize the experience for them.
 
