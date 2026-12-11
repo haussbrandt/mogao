@@ -112,8 +112,9 @@ to use different providers.
 
 Mogao includes a ready-to-use popup dictionary based on
 [CC-CEDICT](https://cc-cedict.org/) with frequency data derived from
-[BCC corpus](https://bcc.blcu.edu.cn/) and
-[SUBTLEX-CH](https://doi.org/10.1371/journal.pone.0010729).
+[BCC corpus](https://bcc.blcu.edu.cn/),
+[SUBTLEX-CH](https://doi.org/10.1371/journal.pone.0010729) and Taiwan's
+[NAER general frequency table (通用詞頻表)](https://coct.naer.edu.tw/page.jsp?ID=41).
 
 You can rebuild `static/dict.json` from the latest sources using:
 
@@ -131,6 +132,7 @@ uv run python -m scripts.build_dictionary \
   --cedict path/to/cedict_ts.u8 \
   --without-bcc \
   --without-subtlex \
+  --without-naer \
   --frequency path/to/yomitan-frequency-directory
 ```
 

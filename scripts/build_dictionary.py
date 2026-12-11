@@ -9,14 +9,16 @@ import logging
 import os
 import re
 import tempfile
+import unicodedata
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 import zipfile
 from collections import defaultdict
 from pathlib import Path
+from typing import TypedDict
 
 from core.logging_config import configure_logging
-
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUTPUT = PROJECT_ROOT / "static" / "dict.json"
@@ -29,54 +31,64 @@ DEFAULT_BCC_URL = (
     "https://bcc.blcu.edu.cn/api/datasets/multi_domain_total_word_freq.txt/download"
 )
 DEFAULT_SUBTLEX_URL = "https://doi.org/10.1371/journal.pone.0010729.s002"
+DEFAULT_NAER_URL = (
+    "https://coct.naer.edu.tw/file/files/"
+    + urllib.parse.quote("通用詞頻表 - 定稿1141208.xlsx")
+    + "?download=true"
+)
 
 DOWNLOAD_TIMEOUT_SECONDS = 180
 MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024
 USER_AGENT = "Mogao dictionary builder"
 
-PINYIN_SYLLABLE_RE = re.compile(r"([a-zA-Zü:]+)([1-5])")
+PINYIN_SYLLABLE_RE = re.compile(r"([a-zA-ZüÜ:]+)([1-5])")
+TONE_MARKS = ("\u0304", "\u0301", "\u030c", "\u0300", "")
 CEDICT_ENTRY_RE = re.compile(r"(\S+)\s+(\S+)\s+\[\[?(.*?)\]\]?\s+/(.*)/")
 VARIANT_REFERENCE_RE = re.compile(
-    r"(?:.*\s)?variant of\s+([^\s\[\]]+)\[([^\]]+)\]", re.IGNORECASE
+    r"(?:[^\[\]]*\s)?variant of\s+([^\s\[\]]+)\[\[?([^\[\]]+)\]\]?",
+    re.IGNORECASE,
 )
 
 configure_logging()
 logger = logging.getLogger(__name__)
 
 
+class DictionaryEntry(TypedDict):
+    traditional: str
+    simplified: str
+    pinyin: str
+    definitions: list[str]
+
+
 def _tone_marked_syllable(match: re.Match[str]) -> str:
-    tone_map = {
-        "a": "āáǎàa",
-        "e": "ēéěèe",
-        "i": "īíǐìi",
-        "o": "ōóǒòo",
-        "u": "ūúǔùu",
-        "v": "ǖǘǚǜü",
-        "ü": "ǖǘǚǜü",
-    }
     base, tone = match.groups()
-    tone_index = int(tone) - 1
-    base = base.lower().replace("u:", "ü").replace("v", "ü")
+    # CC-CEDICT distinguishes proper names (Hou4) from common words (hou4).
+    base = (
+        base.replace("u:", "ü").replace("U:", "Ü").replace("v", "ü").replace("V", "Ü")
+    )
+    lower = base.lower()
 
     marked_index = -1
     for character in ("a", "e", "o"):
-        if character in base:
-            marked_index = base.find(character)
+        if character in lower:
+            marked_index = lower.find(character)
             break
     if marked_index == -1:
         for index in range(len(base) - 1, -1, -1):
-            if base[index] in "iuü":
+            if lower[index] in "iuü":
                 marked_index = index
                 break
 
-    if marked_index != -1 and tone_index < 4:
-        character = base[marked_index]
-        base = (
-            base[:marked_index]
-            + tone_map[character][tone_index]
-            + base[marked_index + 1 :]
-        )
-    return base
+    # In vowel-less syllables the nasal itself carries the tone.
+    if lower in {"m", "n", "ng", "hm", "hng"}:
+        marked_index = 1 if lower.startswith("h") else 0
+    if marked_index == -1:
+        return base
+
+    # Some tones (e.g. m4) have no precomposed Unicode character.
+    mark = TONE_MARKS[int(tone) - 1]
+    split = marked_index + 1
+    return unicodedata.normalize("NFC", base[:split] + mark + base[split:])
 
 
 def convert_pinyin_tone(pinyin: str) -> str:
@@ -152,9 +164,9 @@ def cedict_text(data: bytes) -> str:
     return data.decode("utf-8-sig")
 
 
-def load_dictionary(source: str) -> dict[str, list[dict[str, object]]]:
+def load_dictionary(source: str) -> dict[str, list[DictionaryEntry]]:
     logger.info("Loading CC-CEDICT")
-    dictionary: dict[str, list[dict[str, object]]] = {}
+    dictionary: defaultdict[str, list[DictionaryEntry]] = defaultdict(list)
     skipped_lines = 0
 
     for line in cedict_text(read_source(source, "CC-CEDICT")).splitlines():
@@ -165,29 +177,20 @@ def load_dictionary(source: str) -> dict[str, list[dict[str, object]]]:
             skipped_lines += 1
             continue
 
-        _traditional, simplified, pinyin_raw, definitions_raw = match.groups()
-        definitions = [
-            PINYIN_SYLLABLE_RE.sub(_tone_marked_syllable, definition)
-            for definition in definitions_raw.split("/")
-        ]
-        entry = {
-            "pinyin": convert_pinyin_tone(pinyin_raw),
-            "definitions": definitions,
+        traditional, simplified, pinyin, definitions = match.groups()
+        entry: DictionaryEntry = {
+            "traditional": traditional,
+            "simplified": simplified,
+            "pinyin": pinyin,
+            "definitions": definitions.split("/"),
         }
-
-        word_entries = dictionary.setdefault(simplified, [])
-        for existing_entry in word_entries:
-            if existing_entry["pinyin"] == entry["pinyin"]:
-                existing_definitions = existing_entry["definitions"]
-                assert isinstance(existing_definitions, list)
-                existing_definitions.extend(definitions)
-                break
-        else:
-            word_entries.append(entry)
+        dictionary[simplified].append(entry)
+        if traditional != simplified:
+            dictionary[traditional].append(entry)
 
     if skipped_lines:
         logger.warning("Skipped %d unrecognized CC-CEDICT lines", skipped_lines)
-    logger.info("CC-CEDICT loaded: %d simplified terms", len(dictionary))
+    logger.info("CC-CEDICT loaded: %d written forms", len(dictionary))
     return dictionary
 
 
@@ -280,6 +283,46 @@ def load_subtlex_frequency(source: str, valid_terms: set[str]) -> dict[str, int]
 
     ranks = _rank_counts(counts)
     logger.info("SUBTLEX-CH frequencies loaded: %d dictionary terms", len(ranks))
+    return ranks
+
+
+def load_naer_frequency(source: str, valid_terms: set[str]) -> dict[str, int]:
+    """Read the combined rank and word from columns A and B of NAER's 通用詞頻表."""
+    data = read_source(source, "NAER Taiwan Mandarin frequencies")
+    ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    ranks: dict[str, int] = {}
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        strings = []
+        if "xl/sharedStrings.xml" in archive.namelist():
+            table = ET.fromstring(archive.read("xl/sharedStrings.xml"))
+            strings = ["".join(item.itertext()) for item in table]
+
+        def value(cell: ET.Element) -> str:
+            if cell.get("t") == "inlineStr":
+                return "".join(cell.itertext())
+            text = cell.findtext(ns + "v", "")
+            return strings[int(text)] if cell.get("t") == "s" else text
+
+        # Stream the sheet so we never hold all twelve columns in memory.
+        with archive.open("xl/worksheets/sheet1.xml") as sheet:
+            header = True
+            for _, row in ET.iterparse(sheet):
+                if row.tag != ns + "row":
+                    continue
+                cells = row[:2]
+                row.clear()
+                if len(cells) != 2 or [c.get("r", "")[:1] for c in cells] != ["A", "B"]:
+                    raise ValueError("Expected NAER rank and word in columns A and B")
+                rank, word = map(value, cells)
+                if header:
+                    if "".join(rank.split()) != "綜合序位" or word != "詞":
+                        raise ValueError("Expected NAER headers 綜合序位 and 詞")
+                    header = False
+                elif word in valid_terms:
+                    ranks[word] = int(rank)
+    if header:
+        raise ValueError("Empty NAER frequency table")
+    logger.info("NAER frequencies loaded: %d dictionary terms", len(ranks))
     return ranks
 
 
@@ -381,39 +424,116 @@ def combine_frequency_ranks(
     return combined_ranks
 
 
-def is_self_variant(word: str, pinyin: str, definition: str) -> bool:
-    """Recognize a variant sense made redundant by simplified-form merging."""
+def is_redundant_variant(
+    pinyin: str,
+    definition: str,
+    defined_headwords: set[tuple[str, str, str]],
+) -> bool:
+    """Check whether the referenced headword is already defined in this lookup."""
     match = VARIANT_REFERENCE_RE.fullmatch(definition.strip())
     if not match:
         return False
     written_form, reference_pinyin = match.groups()
+    traditional, _, simplified = written_form.partition("|")
+    reading = "".join(reference_pinyin.split())
     return (
-        written_form.split("|")[-1] == word
-        and convert_pinyin_tone(reference_pinyin).casefold()
-        == convert_pinyin_tone(pinyin).casefold()
+        reading == pinyin
+        and (
+            traditional,
+            simplified or traditional,
+            reading,
+        )
+        in defined_headwords
     )
 
 
+def lookup_rank(
+    word: str, entries: list[DictionaryEntry], measured: dict[str, int]
+) -> int | None:
+    """Approximate missing ranks using only directly paired, measured spellings."""
+    if word in measured:
+        return measured[word]
+    return min(
+        (
+            measured[form]
+            for entry in entries
+            for form in (entry["traditional"], entry["simplified"])
+            if form in measured
+        ),
+        default=None,
+    )
+
+
+def build_senses(word: str, entries: list[DictionaryEntry]) -> list[dict[str, object]]:
+    # A reference stays visible unless this spelling already exposes a
+    # definition for the referenced pair of headwords and reading.
+    defined_headwords = {
+        (
+            entry["traditional"],
+            entry["simplified"],
+            "".join(entry["pinyin"].split()),
+        )
+        for entry in entries
+        if any(
+            definition.strip()
+            and not VARIANT_REFERENCE_RE.fullmatch(definition.strip())
+            for definition in entry["definitions"]
+        )
+    }
+    compact_entries = []
+    for entry in entries:
+        pinyin = "".join(entry["pinyin"].split())
+        definitions = [
+            PINYIN_SYLLABLE_RE.sub(_tone_marked_syllable, definition)
+            for definition in entry["definitions"]
+            if not is_redundant_variant(pinyin, definition, defined_headwords)
+        ]
+        if not definitions:
+            continue
+        sense = {"p": convert_pinyin_tone(entry["pinyin"]), "d": definitions}
+        if word != entry["traditional"]:
+            sense["t"] = entry["traditional"]
+        elif word != entry["simplified"]:
+            sense["s"] = entry["simplified"]
+        compact_entries.append(sense)
+    return compact_entries
+
+
 def build_output(
-    dictionary: dict[str, list[dict[str, object]]],
-    frequencies: dict[str, int],
+    dictionary: dict[str, list[DictionaryEntry]],
+    base_ranks: dict[str, int],
+    traditional_ranks: dict[str, int] | None,
+    custom_terms: set[str],
 ) -> dict[str, dict[str, object]]:
     output: dict[str, dict[str, object]] = {}
+    measured: dict[str, int] = {}
     for word, entries in dictionary.items():
-        compact_entries = []
-        for entry in entries:
-            # Traditional variants can simplify to the standard headword itself.
-            # Remove only the redundant sense, keeping all other definitions.
-            definitions = [
-                definition
-                for definition in entry["definitions"]
-                if not is_self_variant(word, entry["pinyin"], definition)
-            ]
-            if definitions:
-                compact_entries.append({"p": entry["pinyin"], "d": definitions})
-        if not compact_entries:
+        senses = build_senses(word, entries)
+        if not senses:
             continue
-        output[word] = {"e": compact_entries, "f": frequencies.get(word)}
+        output[word] = {"e": senses}
+
+        # Only visible senses determine the preferred script. For example, 著
+        # simplifies to 着, while 后 is also the Simplified spelling of 後.
+        prefers_traditional = any("s" in sense for sense in senses) and not any(
+            "t" in sense for sense in senses
+        )
+        if (
+            prefers_traditional
+            and traditional_ranks is not None
+            and word in traditional_ranks
+        ):
+            measured[word] = traditional_ranks[word]
+        elif word in base_ranks and (
+            traditional_ranks is None or not prefers_traditional or word in custom_terms
+        ):
+            measured[word] = base_ranks[word]
+        elif traditional_ranks is not None and word in traditional_ranks:
+            measured[word] = traditional_ranks[word]
+
+    # An inherited rank must never become evidence for a second hop.
+    for word, item in output.items():
+        item["f"] = lookup_rank(word, dictionary[word], measured)
     return output
 
 
@@ -471,6 +591,17 @@ def parse_args() -> argparse.Namespace:
         help="SUBTLEX-CH-WF file or ZIP source",
     )
     parser.add_argument(
+        "--naer",
+        default=DEFAULT_NAER_URL,
+        metavar="SOURCE",
+        help="NAER Taiwan Mandarin general frequency table (XLSX)",
+    )
+    parser.add_argument(
+        "--without-naer",
+        action="store_true",
+        help="exclude the default NAER frequency source",
+    )
+    parser.add_argument(
         "--without-bcc",
         action="store_true",
         help="exclude the default BCC frequency source",
@@ -499,19 +630,35 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
     dictionary = load_dictionary(args.cedict)
-    valid_terms = set(dictionary)
+    simplified_terms = {
+        entry["simplified"] for entries in dictionary.values() for entry in entries
+    }
 
     frequency_sources: list[dict[str, int | float]] = []
     if not args.without_bcc:
-        frequency_sources.append(load_bcc_frequency(args.bcc, valid_terms))
+        frequency_sources.append(load_bcc_frequency(args.bcc, simplified_terms))
     if not args.without_subtlex:
-        frequency_sources.append(load_subtlex_frequency(args.subtlex, valid_terms))
-    frequency_sources.extend(
-        load_yomitan_frequency(source, valid_terms) for source in args.frequency
-    )
+        frequency_sources.append(load_subtlex_frequency(args.subtlex, simplified_terms))
 
-    frequencies = combine_frequency_ranks(frequency_sources)
-    save_output(build_output(dictionary, frequencies), args.output.resolve())
+    # Custom dictionaries can measure either spelling.
+    valid_terms = set(dictionary)
+    custom_terms: set[str] = set()
+    for source in args.frequency:
+        custom = load_yomitan_frequency(source, valid_terms)
+        frequency_sources.append(custom)
+        custom_terms.update(custom)
+
+    base_ranks = combine_frequency_ranks(frequency_sources)
+    traditional_ranks = None
+    if not args.without_naer:
+        traditional_terms = {
+            entry["traditional"] for entries in dictionary.values() for entry in entries
+        }
+        traditional_ranks = combine_frequency_ranks(
+            [load_naer_frequency(args.naer, traditional_terms)]
+        )
+    output = build_output(dictionary, base_ranks, traditional_ranks, custom_terms)
+    save_output(output, args.output.resolve())
 
 
 if __name__ == "__main__":
