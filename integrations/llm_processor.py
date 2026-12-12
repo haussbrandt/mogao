@@ -16,6 +16,7 @@ from core.paths import (
     get_video_dict_path,
     get_video_path,
 )
+from core.radicals import normalize_radicals, normalize_word_keys
 from integrations.llm_client import LLMResponseError, generate_json
 
 logger = logging.getLogger(__name__)
@@ -70,7 +71,9 @@ def load_book_dict(book_id: str) -> dict:
     try:
         if os.path.exists(path):
             with open(path, "r", encoding="utf-8") as f:
-                return json.load(f)
+                state = json.load(f)
+                state["words"] = normalize_word_keys(state.get("words", {}))
+                return state
     except Exception:
         logger.exception(f"Error loading dictionary for book {book_id}")
     return {"status": "none", "words": {}, "processed_chunks": 0, "total_chunks": 0}
@@ -110,7 +113,9 @@ def load_video_dict(video_id: str) -> dict:
     try:
         if os.path.exists(path):
             with open(path, "r", encoding="utf-8") as f:
-                return json.load(f)
+                state = json.load(f)
+                state["words"] = normalize_word_keys(state.get("words", {}))
+                return state
     except Exception:
         logger.exception(f"Error loading dictionary for video {video_id}")
     return {"status": "none", "words": {}, "processed_chunks": 0, "total_chunks": 0}
@@ -406,7 +411,7 @@ async def _run_dictionary_job(
                     base_url=settings.dictionary_generation.base_url,
                     api_key=api_key,
                     model=settings.dictionary_generation.llm,
-                    text=text,
+                    text=normalize_radicals(text),
                 )
                 return index, entries, None
             except Exception as error:
@@ -425,7 +430,7 @@ async def _run_dictionary_job(
                 state["last_error"] = _error_summary(error)
             else:
                 for entry in entries:
-                    word = entry["word"].strip()
+                    word = normalize_radicals(entry["word"].strip())
                     if word and word not in state["words"]:
                         state["words"][word] = {
                             "e": [

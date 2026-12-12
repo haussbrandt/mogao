@@ -25,13 +25,14 @@ from typing import Literal
 from uuid import UUID, uuid4
 from weakref import WeakValueDictionary
 
-from bs4 import BeautifulSoup, Comment
+from bs4 import BeautifulSoup, Comment, Tag
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
 from core import known_words
 from core.config import settings
 from core.paths import get_book_path, get_video_path
+from core.radicals import normalize_radicals, normalize_word_keys
 from integrations import anki
 
 logger = logging.getLogger(__name__)
@@ -45,16 +46,24 @@ _library_sync = threading.Event()
 _syncing = False
 _running = False
 _anki_revision = 0
-VOCABULARY_STATS_VERSION = 1
+VOCABULARY_STATS_VERSION = 4
 WINDOW_SIZE = 1000
 BASE_DICTIONARY = Path(__file__).resolve().parent.parent / "static" / "dict.json"
 VOCABULARY_STATS_FILENAME = "coverage.json"
 MAX_WORD_LEN = 8
 OOV_PENALTY = math.log(50_001)
 RANK_EPSILON = 1e-10
-NUMBERS = set("零一二三四五六七八九十百千万亿两")
-BU_IDIOMS = {"不得了", "不要紧", "不得不", "不由得"}
-CHINESE_RE = re.compile(r"[\u4e00-\u9fff]")
+NUMBERS = set("零一二三四五六七八九十百千万亿两萬億兩〇")
+BU_IDIOMS = {"不得了", "不要紧", "不要緊", "不得不", "不由得"}
+# Unicode 17 Script=Han, including characters newer than Python's unicodedata.
+CHINESE_RE = re.compile(
+    r"[\u2e80-\u2e99\u2e9b-\u2ef3\u2f00-\u2fd5\u3005\u3007\u3021-\u3029\u3038-\u303b"
+    r"\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufa6d\ufa70-\ufad9"
+    r"\U00016fe2-\U00016fe3\U00016ff0-\U00016ff6\U00020000-\U0002a6df"
+    r"\U0002a700-\U0002b81d\U0002b820-\U0002cead\U0002ceb0-\U0002ebe0"
+    r"\U0002ebf0-\U0002ee5d\U0002f800-\U0002fa1d\U00030000-\U0003134a"
+    r"\U00031350-\U00033479]"
+)
 BLOCKS = set("p div h1 h2 h3 h4 h5 h6 li blockquote pre td th".split())
 EXCLUDED = {"rt", "rp", "script", "style"}
 _vocabulary_stats_locks = WeakValueDictionary()
@@ -65,7 +74,12 @@ _vocabulary_stats_locks_lock = threading.Lock()
 def is_punct(word: str) -> bool:
     return bool(word) and (
         all(
-            c.isspace() or unicodedata.category(c)[0] in "PZC" or c in "～×÷"
+            c.isspace()
+            or (
+                unicodedata.category(c)[0] in "PZC"
+                and not (unicodedata.category(c) == "Cn" and CHINESE_RE.match(c))
+            )
+            or c in "～×÷"
             for c in word
         )
         or all(c in "0123456789０１２３４５６７８９" for c in word)
@@ -75,7 +89,7 @@ def is_punct(word: str) -> bool:
 def compositionally_known(word: str, known: set[str]) -> bool:
     if word and all(c in NUMBERS for c in word):
         return True
-    if len(word) >= 2 and word.endswith("们"):
+    if len(word) >= 2 and word.endswith(("们", "們")):
         return word[:-1] in known
     if len(word) >= 2 and word.startswith("第"):
         return all(c in NUMBERS for c in word[1:])
@@ -84,26 +98,34 @@ def compositionally_known(word: str, known: set[str]) -> bool:
     return False
 
 
-def segment(sentence: str, dictionary: dict) -> list[str]:
-    # JS indexes UTF-16 code units, including when a sentence contains emoji.
-    astral = any(ord(c) > 0xFFFF for c in sentence)
-    if astral:
-        encoded = sentence.encode("utf-16-le", errors="surrogatepass")
-        sentence = "".join(
-            chr(int.from_bytes(encoded[i : i + 2], "little"))
-            for i in range(0, len(encoded), 2)
-        )
+def long_word_lengths(dictionary: dict) -> dict[str, set[int]]:
+    """Only try longer dictionary candidates with a matching final character."""
+    lengths = {}
+    for word in dictionary:
+        if len(word) > MAX_WORD_LEN:
+            lengths.setdefault(word[-1], set()).add(len(word))
+    return lengths
+
+
+def segment(sentence: str, dictionary: dict, long_lengths=None) -> list[str]:
+    if long_lengths is None:
+        long_lengths = long_word_lengths(dictionary)
+    sentence = normalize_radicals(sentence)
     n = len(sentence)
     scores = [None] * (n + 1)
     previous = [None] * (n + 1)
     scores[0] = (0, 0.0, 0)
     for i in range(1, n + 1):
-        for j in range(max(0, i - MAX_WORD_LEN), i):
+        extra = long_lengths.get(sentence[i - 1], ())
+        starts = range(max(0, i - MAX_WORD_LEN), i)
+        if extra:
+            starts = sorted(i - length for length in extra if length <= i) + list(
+                starts
+            )
+        for j in starts:
             word = sentence[j:i]
-            if astral:
-                word = word.encode("utf-16-le", errors="surrogatepass").decode(
-                    "utf-16-le", errors="surrogatepass"
-                )
+            if i - j > MAX_WORD_LEN and word not in dictionary:
+                continue
             if is_punct(word):
                 oov, rank = 0, 0
             elif word in dictionary:
@@ -139,8 +161,13 @@ def html_blocks(html: str) -> list[str]:
     soup = BeautifulSoup(html, "html.parser")
     groups = []
     previous_block = None
-    for node in soup.find_all(string=True):
+    for node in soup.descendants:
+        if isinstance(node, Tag) and node.name not in {"br", "hr"}:
+            continue
         if isinstance(node, Comment) or any(p.name in EXCLUDED for p in node.parents):
+            continue
+        if isinstance(node, Tag):
+            previous_block = None
             continue
         block = next((p for p in node.parents if p.name in BLOCKS), soup)
         if block is not previous_block:
@@ -167,13 +194,14 @@ def build_vocabulary_stats(
     counts, current = Counter(), Counter()
     windows, markers, oov = [], [], set()
     total = 0
+    long_lengths = long_word_lengths(dictionary)
     for label, blocks in sections:
         start = total
         for block in blocks:
             if not CHINESE_RE.search(block):
                 continue
             for sentence in re.split(r"(?<=[。！？…])", block):
-                for word in segment(sentence, dictionary):
+                for word in segment(sentence, dictionary, long_lengths):
                     if is_punct(word) or not CHINESE_RE.search(word):
                         continue
                     counts[word] += 1
@@ -266,7 +294,7 @@ def file_signature(path: Path):
 
 @lru_cache(maxsize=1)
 def _load_base_dictionary(signature: tuple):
-    return json.loads(BASE_DICTIONARY.read_text(encoding="utf-8"))
+    return normalize_word_keys(json.loads(BASE_DICTIONARY.read_text(encoding="utf-8")))
 
 
 def _input_signature(source: Path, generated: Path) -> list:
@@ -349,7 +377,7 @@ def _build_or_load_vocabulary_stats(
     dictionary = dict(_load_base_dictionary(tuple(before[4])))
     # Match dictionary.js: generated entries do not replace base entries.
     for word in state.get("words", {}):
-        dictionary.setdefault(word, {"f": 100})
+        dictionary.setdefault(normalize_radicals(word), {"f": 100})
     if kind == "books":
         with source.open("rb") as file:
             book = pickle.load(file)
@@ -618,7 +646,7 @@ def _dependencies(stats):
     for word in stats["counts"]:
         if word in oov or len(word) < 2:
             continue
-        if word.endswith("们"):
+        if word.endswith(("们", "們")):
             words.add(word[:-1])
         elif word.startswith("不") and word not in BU_IDIOMS:
             words.add(word[1:])
@@ -633,7 +661,7 @@ def update_results() -> list[tuple[str, str]]:
         state = _load()
         if state["anki"] is None:
             return []
-        known = set(state["anki"]) | set(local["words"])
+        known = set(map(normalize_radicals, state["anki"])) | set(local["words"])
         previous = dict(state["items"])
     entries = {}
     missing_analysis = []

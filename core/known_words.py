@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from core import coverage
 from core.config import settings
+from core.radicals import normalize_radicals, normalize_word_keys
 
 router = APIRouter(prefix="/api/known-words")
 _lock = threading.RLock()
@@ -59,6 +60,7 @@ def load_generated_word_definitions(known: set[str]) -> dict:
             words = data.get("words") if isinstance(data, dict) else None
             if not isinstance(words, dict):
                 continue
+            words = normalize_word_keys(words)
             for word in known.intersection(words):
                 raw = words[word]
                 entries = raw.get("e") if isinstance(raw, dict) else None
@@ -110,7 +112,7 @@ def load_local_vocabulary() -> dict:
             word: WordDefinition.model_validate(raw).model_dump()
             if raw is not None
             else None
-            for word, raw in sorted(words.items())
+            for word, raw in sorted(normalize_word_keys(words).items())
         }
         return {"words": words, "revision": revision}
 
@@ -146,6 +148,7 @@ def set_local_known(
     with _lock:
         state = load_local_vocabulary()
         words = state["words"]
+        word = normalize_radicals(word)
         previous = dict(words)
         if known:
             if definition is not None:

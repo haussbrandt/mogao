@@ -40,6 +40,7 @@ from core.paths import (
     get_video_progress_path,
     unique_temp_path,
 )
+from core.radicals import normalize_radicals
 from integrations.anki import (
     call_anki_async,
     delete_suspended_anki_word,
@@ -262,6 +263,7 @@ async def create_new_anki_card_from_video(data: NewCardFromVideoRequest):
     screenshot_path = take_screenshot(video_id_string, data.start)
     audio_path_string = str(audio_path)
     screenshot_path_string = str(screenshot_path)
+    word = normalize_radicals(data.word)
     tags = [settings.anki.tags.app, f"{settings.anki.tags.app}-{video_id_string}"]
     if settings.postprocessing.text.enabled:
         tags.append(settings.anki.tags.needs_processing)
@@ -270,9 +272,9 @@ async def create_new_anki_card_from_video(data: NewCardFromVideoRequest):
         "deckName": settings.anki.deck,
         "modelName": settings.anki.model,
         "fields": {
-            settings.anki.fields.word: data.word,
+            settings.anki.fields.word: word,
             settings.anki.fields.pinyin: data.pinyin,
-            settings.anki.fields.sentence: underline_word(data.sentence, data.word),
+            settings.anki.fields.sentence: underline_word(data.sentence, word),
             settings.anki.fields.meaning: data.definitions,
         },
         "audio": [
@@ -293,9 +295,9 @@ async def create_new_anki_card_from_video(data: NewCardFromVideoRequest):
     }
     try:
         if data.replace_suspended:
-            await delete_suspended_anki_word(data.word)
+            await delete_suspended_anki_word(word)
         await call_anki_async("addNote", note=note)
-        remember_created_word(data.word)
+        remember_created_word(word)
         if settings.postprocessing.text.enabled:
             asyncio.create_task(postprocessor.check_and_process())
         try:

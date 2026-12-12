@@ -6,7 +6,7 @@ const NO_FREQ_UNKNOWN = 8000;
 // Math.log can differ by one floating-point bit between JS engines and Python.
 // Treat numerically equal path costs as ties before comparing segment counts.
 const RANK_EPSILON = 1e-10;
-const NUMBERS = new Set("零一二三四五六七八九十百千万亿两");
+const NUMBERS = new Set("零一二三四五六七八九十百千万亿两萬億兩〇");
 let _known = null;
 
 const PUNCT_RE =
@@ -24,7 +24,7 @@ function isCompositionallyKnown(word, known) {
   }
 
   // 们 pluralization: 他→他们, 我→我们, etc.
-  if (word.length >= 2 && word.endsWith("们")) {
+  if (word.length >= 2 && /[们們]$/u.test(word)) {
     return known.has(word.slice(0, -1));
   }
 
@@ -34,7 +34,7 @@ function isCompositionallyKnown(word, known) {
   }
 
   // 不 + known word negation (skip known idioms)
-  const BU_IDIOMS = new Set(["不得了", "不要紧", "不得不", "不由得"]);
+  const BU_IDIOMS = new Set(["不得了", "不要紧", "不要緊", "不得不", "不由得"]);
   if (word.length >= 2 && word.startsWith("不") && !BU_IDIOMS.has(word)) {
     return known.has(word.slice(1));
   }
@@ -49,18 +49,60 @@ function buildKnownSet() {
   ]);
 }
 
+// The reader populates this during dictionary loading. Standalone callers
+// can still segment a dictionary that hasn't been indexed.
+const longWordIndexes = new WeakMap();
+
+function createLongWordIndex(dict) {
+  const lengths = new Map();
+  longWordIndexes.set(dict, lengths);
+  return (word, delta = 1) => updateLongWord(lengths, word, delta);
+}
+
+function updateLongWord(lengths, word, delta) {
+  if (word.length <= MAX_WORD_LEN) return;
+  const chars = [...word];
+  if (chars.length <= MAX_WORD_LEN) return;
+  const last = chars.at(-1);
+  // Several entries can share a length and ending. Removing generated words
+  // must leave any matching base entries indexed.
+  const counts = lengths.get(last) ?? new Map();
+  const count = (counts.get(chars.length) ?? 0) + delta;
+  if (count) counts.set(chars.length, count);
+  else counts.delete(chars.length);
+  if (counts.size) lengths.set(last, counts);
+  else lengths.delete(last);
+}
+
+function longWordLengths(dict) {
+  const cached = longWordIndexes.get(dict);
+  if (cached) return cached;
+  const lengths = new Map();
+  for (const word of Object.keys(dict)) updateLongWord(lengths, word, 1);
+  return lengths;
+}
+
 // DP Segmentation
-function segment(sentence, dict, known) {
-  const n = sentence.length;
+function segment(sentence, dict, known, longLengths = longWordLengths(dict)) {
+  sentence = normalizeRadicals(sentence);
+  const chars = [...sentence];
+  const n = chars.length;
+  // DP costs use code points. Slices and DOM ranges use UTF-16 offsets.
+  const offsets = [0];
+  for (const ch of chars) offsets.push(offsets.at(-1) + ch.length);
   if (n === 0) return [];
 
   const dp = new Array(n + 1).fill(null);
   dp[0] = { oov: 0, logRank: 0, segs: 0, words: [] };
 
   for (let i = 1; i <= n; i++) {
-    for (let j = Math.max(0, i - MAX_WORD_LEN); j < i; j++) {
-      if (!dp[j]) continue;
-      const word = sentence.slice(j, i);
+    const extra = longLengths.get(chars[i - 1]);
+    const limit = extra ? Math.max(...extra.keys()) : MAX_WORD_LEN;
+    for (let j = Math.max(0, i - limit); j < i; j++) {
+      const length = i - j;
+      if (length > MAX_WORD_LEN && !extra.has(length)) continue;
+      const word = sentence.slice(offsets[j], offsets[i]);
+      if (length > MAX_WORD_LEN && !dict[word]) continue;
 
       let oovAdd, rankAdd;
       if (isPunct(word)) {
@@ -70,10 +112,10 @@ function segment(sentence, dict, known) {
         oovAdd = 0;
         const fallback = known.has(word) ? NO_FREQ_KNOWN : NO_FREQ_UNKNOWN;
         const rank = dict[word].f ?? fallback;
-        rankAdd = Math.log(rank + 1) - LENGTH_BONUS * (word.length - 1);
+        rankAdd = Math.log(rank + 1) - LENGTH_BONUS * (length - 1);
       } else {
-        oovAdd = word.length;
-        rankAdd = OOV_PENALTY * word.length;
+        oovAdd = length;
+        rankAdd = OOV_PENALTY * length;
       }
 
       const c = {
@@ -103,8 +145,9 @@ function segment(sentence, dict, known) {
 
 const SENTENCE_END_RE = /(?<=[。！？…]+)/u;
 const TEXT_BLOCK_SELECTOR = "p,div,h1,h2,h3,h4,h5,h6,li,blockquote,pre,td,th";
-const NON_READING_SELECTOR = "rt,rp,script,style";
-const CHINESE_RE = /[\u4e00-\u9fff]/;
+const ANNOTATION_SELECTOR = ".seg-known,.seg-unknown,.seg-i1,.seg-oov";
+const NON_READING_SELECTOR = "rt,rp,script,style," + ANNOTATION_SELECTOR;
+const CHINESE_RE = /\p{Script=Han}/u;
 
 function classifyWord(word, dict, known) {
   if (isPunct(word)) return "punct";
@@ -118,8 +161,8 @@ function classifyWord(word, dict, known) {
  * Analyze a single sentence. If there is exactly one unknown word and no OOV
  * segments, promote that word to "i1" — a true i+1 target.
  */
-function analyzeSentence(sentence, dict, known) {
-  const words = segment(sentence, dict, known).map((w) => ({
+function analyzeSentence(sentence, dict, known, longLengths) {
+  const words = segment(sentence, dict, known, longLengths).map((w) => ({
     word: w,
     status: classifyWord(w, dict, known),
   }));
@@ -154,20 +197,28 @@ function getTextBlock(node, root) {
   return root;
 }
 
-function analyzeText(text, dict, known, nextTokenId) {
+function analyzeText(text, dict, known, nextTokenId, longLengths) {
   const tokens = [];
   let sentenceStart = 0;
 
   for (const sentence of splitSentences(text)) {
+    // Count original UTF-16 positions when a radical maps to a non-BMP word.
+    const source = HAS_RADICAL.test(sentence) ? sentence[Symbol.iterator]() : null;
     let tokenStart = sentenceStart;
-    for (const { word, status } of analyzeSentence(sentence, dict, known)) {
+    for (const { word, status } of analyzeSentence(sentence, dict, known, longLengths)) {
+      let end = tokenStart + word.length;
+      if (source) {
+        end = tokenStart;
+        for (const _ of word) end += source.next().value.length;
+      }
       tokens.push({
         start: tokenStart,
-        end: tokenStart + word.length,
+        end,
+        highlight: status !== "punct" && CHINESE_RE.test(word),
         status,
         id: String(nextTokenId.value++),
       });
-      tokenStart += word.length;
+      tokenStart = end;
     }
     sentenceStart += sentence.length;
   }
@@ -175,11 +226,11 @@ function analyzeText(text, dict, known, nextTokenId) {
   return tokens;
 }
 
-function annotateTextNodes(nodes, dict, known, nextTokenId) {
+function annotateTextNodes(nodes, dict, known, nextTokenId, longLengths) {
   const text = nodes.map((node) => node.textContent).join("");
   if (!CHINESE_RE.test(text)) return;
 
-  const tokens = analyzeText(text, dict, known, nextTokenId);
+  const tokens = analyzeText(text, dict, known, nextTokenId, longLengths);
   let nodeStart = 0;
   let tokenIndex = 0;
 
@@ -211,7 +262,7 @@ function annotateTextNodes(nodes, dict, known, nextTokenId) {
       }
 
       const fragmentText = originalText.slice(overlapStart, overlapEnd);
-      if (token.status === "punct" || !CHINESE_RE.test(fragmentText)) {
+      if (!token.highlight) {
         frag.appendChild(document.createTextNode(fragmentText));
       } else {
         const span = document.createElement("span");
@@ -237,26 +288,35 @@ function annotateTextNodes(nodes, dict, known, nextTokenId) {
 }
 
 function annotateNode(root, dict, known) {
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-    acceptNode(node) {
-      if (
-        node.parentElement?.closest(".seg-known,.seg-unknown,.seg-i1,.seg-oov")
-      ) {
-        return NodeFilter.FILTER_REJECT;
-      }
-      if (node.parentElement?.closest(NON_READING_SELECTOR)) {
-        return NodeFilter.FILTER_REJECT;
-      }
-      return node.textContent.length > 0
-        ? NodeFilter.FILTER_ACCEPT
-        : NodeFilter.FILTER_SKIP;
+  const walker = document.createTreeWalker(
+    root,
+    NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT,
+    {
+      acceptNode(node) {
+        if (node.nodeType === Node.ELEMENT_NODE) {
+          if (node.matches(NON_READING_SELECTOR)) {
+            return NodeFilter.FILTER_REJECT;
+          }
+          return node.matches("br,hr")
+            ? NodeFilter.FILTER_ACCEPT
+            : NodeFilter.FILTER_SKIP;
+        }
+        return node.textContent.length > 0
+          ? NodeFilter.FILTER_ACCEPT
+          : NodeFilter.FILTER_SKIP;
+      },
     },
-  });
+  );
 
   const nodeGroups = [];
   let currentGroup = null;
   while (walker.nextNode()) {
     const node = walker.currentNode;
+    if (node.nodeType === Node.ELEMENT_NODE) {
+      // Only explicit breaks reach the walker as elements.
+      currentGroup = null;
+      continue;
+    }
     const block = getTextBlock(node, root);
     if (!currentGroup || currentGroup.block !== block) {
       currentGroup = { block, nodes: [] };
@@ -265,16 +325,15 @@ function annotateNode(root, dict, known) {
     currentGroup.nodes.push(node);
   }
 
+  const longLengths = longWordLengths(dict);
   const nextTokenId = { value: 0 };
   for (const { nodes } of nodeGroups) {
-    annotateTextNodes(nodes, dict, known, nextTokenId);
+    annotateTextNodes(nodes, dict, known, nextTokenId, longLengths);
   }
 }
 
 function stripAnnotations(root) {
-  for (const span of root.querySelectorAll(
-    ".seg-known,.seg-unknown,.seg-i1,.seg-oov",
-  )) {
+  for (const span of root.querySelectorAll(ANNOTATION_SELECTOR)) {
     const p = span.parentNode;
     while (span.firstChild) p.insertBefore(span.firstChild, span);
     p.removeChild(span);

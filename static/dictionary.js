@@ -1,6 +1,7 @@
 let localDict = null;
 // DOM Range offsets and result lengths both use UTF-16 code units.
 let maxHeadwordLength = 0;
+let updateSegmentationIndex = null;
 const generatedWords = new Set();
 const LOOKUP_SCROLL_DISMISS_GRACE_MS = 60;
 const LOOKUP_DRAG_SLOP_PX = 6;
@@ -289,13 +290,24 @@ function loadDictionary() {
     .then((data) => {
       // Every spelling, including "__proto__", must be an ordinary key.
       localDict = Object.setPrototypeOf(data, null);
-      for (const word of Object.keys(data)) {
+      const content = document.querySelector(".book-content");
+      updateSegmentationIndex = content && window.MOGAO_CONFIG?.ankiEnabled
+        ? createLongWordIndex(localDict)
+        : null;
+      for (const key of Object.keys(data)) {
+        const word = normalizeRadicals(key);
+        if (word !== key) {
+          const duplicate = Object.hasOwn(data, word);
+          if (!duplicate) data[word] = data[key];
+          delete data[key];
+          if (duplicate) continue;
+        }
+        updateSegmentationIndex?.(word);
         maxHeadwordLength = Math.max(maxHeadwordLength, word.length);
       }
       window.localDict = localDict;
       console.log("Dictionary loaded");
-      const content = document.querySelector(".book-content");
-      if (content && window.MOGAO_CONFIG?.ankiEnabled) {
+      if (updateSegmentationIndex) {
         annotateBookContent(localDict, buildKnownSet());
         initStatsButton(content);
       }
@@ -323,10 +335,13 @@ function mergeGeneratedDictionaryWords(words) {
   if (!localDict || !words) return 0;
 
   let added = 0;
-  for (const [word, raw] of Object.entries(words)) {
+  for (const [key, raw] of Object.entries(words)) {
+    const word = normalizeRadicals(key);
+    if (key !== word && Object.hasOwn(words, word)) continue;
     if (!Object.hasOwn(localDict, word)) {
       localDict[word] = toGeneratedDictionaryEntry(raw);
       maxHeadwordLength = Math.max(maxHeadwordLength, word.length);
+      updateSegmentationIndex?.(word);
       generatedWords.add(word);
       added++;
     }
@@ -335,7 +350,10 @@ function mergeGeneratedDictionaryWords(words) {
 }
 
 function replaceGeneratedDictionaryWords(words) {
-  for (const word of generatedWords) delete localDict[word];
+  for (const word of generatedWords) {
+    updateSegmentationIndex?.(word, -1);
+    delete localDict[word];
+  }
   generatedWords.clear();
   mergeGeneratedDictionaryWords(words);
 }
@@ -395,6 +413,7 @@ function normalizeReferencePinyin(pinyin) {
 }
 
 function dictionaryResultForWord(word, pinyin = "", pair = {}) {
+  word = normalizeRadicals(word);
   if (!localDict || !Object.hasOwn(localDict, word)) return null;
   const rawEntry = localDict[word];
   if (!rawEntry) return null;
@@ -441,8 +460,9 @@ function performLookup(text) {
   let compact = "";
   let sourceLength = 0;
 
-  for (const char of text) {
-    sourceLength += char.length;
+  for (const sourceChar of text) {
+    sourceLength += sourceChar.length;
+    const char = normalizeRadicals(sourceChar);
     if (sourceLength <= maxHeadwordLength) literal += char;
     if (/\s/.test(char)) {
       if (!collapsed.endsWith(" ")) collapsed += " ";
@@ -492,7 +512,7 @@ function referenceTargets(traditional, simplified, entry, currentWord) {
 function parseCedictReferences(definition, entry, currentWord) {
   const references = [];
   for (const match of definition.matchAll(CEDICT_REFERENCE_PATTERN)) {
-    const [traditional, simplified = traditional] = match[1].split("|");
+    const [traditional, simplified = traditional] = normalizeRadicals(match[1]).split("|");
     references.push({
       start: match.index,
       end: match.index + match[0].length,

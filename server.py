@@ -48,6 +48,7 @@ from core.known_words import load_local_vocabulary
 from core.known_words import router as known_words_router
 from core.middleware import AuthMiddleware, PlaybackGZipMiddleware
 from core.paths import get_book_path, get_book_progress_path, unique_temp_path
+from core.radicals import normalize_radicals
 from core.status import build_status
 from integrations.anki import (
     call_anki_async,
@@ -224,6 +225,7 @@ async def create_new_anki_card(data: NewCardRequest):
     if not settings.anki.enabled:
         raise HTTPException(status_code=503, detail="Anki integration is disabled")
 
+    word = normalize_radicals(data.word)
     tags = [settings.anki.tags.app, f"{settings.anki.tags.app}-{data.book_id}"]
     if settings.postprocessing.text.enabled:
         tags.append(settings.anki.tags.needs_processing)
@@ -234,17 +236,17 @@ async def create_new_anki_card(data: NewCardRequest):
         "deckName": settings.anki.deck,
         "modelName": settings.anki.model,
         "fields": {
-            settings.anki.fields.word: data.word,
+            settings.anki.fields.word: word,
             settings.anki.fields.pinyin: data.pinyin,
-            settings.anki.fields.sentence: underline_word(data.sentence, data.word),
+            settings.anki.fields.sentence: underline_word(data.sentence, word),
             settings.anki.fields.meaning: data.definitions,
         },
         "tags": tags,
     }
     if data.replace_suspended:
-        await delete_suspended_anki_word(data.word)
+        await delete_suspended_anki_word(word)
     await call_anki_async("addNote", note=note)
-    remember_created_word(data.word)
+    remember_created_word(word)
     if settings.postprocessing.text.enabled or settings.postprocessing.audio.enabled:
         asyncio.create_task(postprocessor.check_and_process())
     try:

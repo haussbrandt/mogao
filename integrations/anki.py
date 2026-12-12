@@ -17,6 +17,7 @@ from elevenlabs.client import ElevenLabs
 from core import coverage
 from core.config import AnkiKnownSource, settings
 from core.paths import named_temp_path
+from core.radicals import normalize_radicals
 from integrations.llm_client import LLMResponseError, generate_json
 
 logger = logging.getLogger(__name__)
@@ -82,8 +83,17 @@ u {
 def underline_word(sentence: str, word: str) -> str:
     if not word:
         return escape(sentence, quote=False)
-    separator = f"<u>{escape(word, quote=False)}</u>"
-    return separator.join(escape(part, quote=False) for part in sentence.split(word))
+    # Each radical maps to one code point. Slice the original for the card.
+    normalized = normalize_radicals(sentence)
+    word = normalize_radicals(word)
+    parts = []
+    start = 0
+    while (index := normalized.find(word, start)) != -1:
+        parts.append(escape(sentence[start:index], quote=False))
+        start = index + len(word)
+        parts.append(f"<u>{escape(sentence[index:start], quote=False)}</u>")
+    parts.append(escape(sentence[start:], quote=False))
+    return "".join(parts)
 
 
 def remove_underline(sentence: str) -> str:
@@ -353,7 +363,9 @@ class Postprocessor:
                 audio64 = response.audio_base_64
 
                 sentence = "".join(response.alignment.characters)
-                start_index = sentence.index(source_word)
+                start_index = normalize_radicals(sentence).index(
+                    normalize_radicals(source_word)
+                )
                 end_index = start_index + len(source_word) - 1
 
                 start_sec = response.alignment.character_start_times_seconds[
@@ -798,7 +810,7 @@ def _get_words_from_anki_query(
                 f"AnkiConnect returned an invalid value for field {field_name!r}"
             )
         if field["value"]:
-            words.add(field["value"])
+            words.add(normalize_radicals(field["value"]))
     return words
 
 
@@ -823,11 +835,10 @@ def get_suspended_anki_words() -> set[str]:
 
 
 async def delete_suspended_anki_word(word: str) -> None:
-    word_query = _quote_anki_search_value(f"{settings.anki.fields.word}:{word}")
-    query = (
-        _build_anki_filter_query((settings.anki.deck,), ())
-        + f" is:suspended {word_query}"
-    )
+    # An older note may contain a radical in its Word field. An exact Anki
+    # query would miss it, so compare normalized fields within the suspended set.
+    word = normalize_radicals(word)
+    query = _build_anki_filter_query((settings.anki.deck,), ()) + " is:suspended"
     card_ids = await call_anki_async("findCards", query=query)
     if not card_ids:
         return
@@ -836,7 +847,8 @@ async def delete_suspended_anki_word(word: str) -> None:
         {
             card["note"]
             for card in cards
-            if card["fields"][settings.anki.fields.word]["value"] == word
+            if normalize_radicals(card["fields"][settings.anki.fields.word]["value"])
+            == word
         }
     )
     if note_ids:
