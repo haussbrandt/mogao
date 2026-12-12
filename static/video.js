@@ -282,7 +282,7 @@ function parseSRT(text) {
       const [start, end] = lines[1].split(" --> ").map(timeToSeconds);
       const text = lines
         .slice(2)
-        .join(" ")
+        .join("\n")
         .replace(/<[^>]+>/g, "");
       return { start, end, text };
     })
@@ -295,7 +295,8 @@ function renderSubtitle(sub) {
   overlay.innerHTML = "";
   const span = document.createElement("span");
   span.className = "subtitle-text";
-  span.textContent = sub.text;
+  // Setting innerText renders cue newlines as <br> lookup boundaries.
+  span.innerText = sub.text;
   overlay.appendChild(span);
 }
 
@@ -325,7 +326,7 @@ function renderTranscript() {
     const text = document.createElement("span");
     text.className = "transcript-text";
     text.dataset.lookupRoot = "";
-    text.textContent = sub.text;
+    text.innerText = sub.text;
 
     line.append(time, text);
     transcriptLines.appendChild(line);
@@ -587,57 +588,14 @@ function lookupSubtitle(e) {
     : lastSubIndex;
   activeLookupRoot = subtitleText.closest("[data-lookup-root]") || overlay;
 
-  let range,
-    x = e.clientX,
-    y = e.clientY;
-  if (document.caretRangeFromPoint) {
-    range = document.caretRangeFromPoint(x, y);
-  } else if (document.caretPositionFromPoint) {
-    const pos = document.caretPositionFromPoint(x, y);
-    range = document.createRange();
-    range.setStart(pos.offsetNode, pos.offset);
-    range.collapse(true);
-  }
-
-  let hasChinese = false,
-    textChunk = "",
-    startNode,
-    startOffset;
-
-  if (range && range.startContainer.nodeType === Node.TEXT_NODE) {
-    startNode = range.startContainer;
-    startOffset = range.startOffset;
-
-    if (startOffset > 0) {
-      const tempRange = document.createRange();
-      tempRange.setStart(startNode, startOffset - 1);
-      tempRange.setEnd(startNode, startOffset);
-      for (const rect of tempRange.getClientRects()) {
-        if (
-          x >= rect.left &&
-          x <= rect.right &&
-          y >= rect.top &&
-          y <= rect.bottom
-        ) {
-          startOffset -= 1;
-          break;
-        }
-      }
-    }
-
-    textChunk = getSmartSnippet(startNode, startOffset);
-    const cleanChunk = textChunk.replace(/\s/g, "");
-    if (cleanChunk && cleanChunk[0].match(/[\u4e00-\u9fff]/)) {
-      hasChinese = true;
-      currentSentence = getSentence(startNode, startOffset);
-    }
-  }
-
-  if (!hasChinese) {
+  const lookup = lookupAtPoint(activeLookupRoot, e.clientX, e.clientY);
+  if (!lookup) {
     closePopup();
     return;
   }
 
+  const { startNode, startOffset, results } = lookup;
+  currentSentence = getSentence(startNode, startOffset);
   resetUI({ keepSpacer: true });
   dictionaryPopupRenderer.start("Searching...");
   popup.classList.add("visible");
@@ -645,10 +603,8 @@ function lookupSubtitle(e) {
   transcriptPanel?.classList.add("popup-open");
   scrollTranscriptLineIntoPosition(transcriptLine, "auto");
 
-  const results = performLookup(textChunk);
-
   if (results.length > 0) {
-    highlightRange(startNode, startOffset, results[0].length);
+    highlightRange(startNode, startOffset, results[0].sourceLength);
   }
   dictionaryPopupRenderer.show(results);
 }
@@ -657,11 +613,9 @@ overlay.addEventListener("click", lookupSubtitle);
 transcriptLines?.addEventListener("click", lookupSubtitle);
 
 document.addEventListener("click", (e) => {
-  if (
-    !popup.contains(e.target) &&
-    !overlay.contains(e.target) &&
-    !transcriptLines?.contains(e.target)
-  ) {
+  // A second tap can remove the original highlight span before bubbling here.
+  const path = e.composedPath();
+  if (!path.includes(popup) && !path.includes(overlay) && !path.includes(transcriptLines)) {
     closePopup();
   }
 });

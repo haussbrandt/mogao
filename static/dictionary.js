@@ -1,4 +1,6 @@
 let localDict = null;
+// DOM Range offsets and result lengths both use UTF-16 code units.
+let maxHeadwordLength = 0;
 const generatedWords = new Set();
 const LOOKUP_SCROLL_DISMISS_GRACE_MS = 60;
 const LOOKUP_DRAG_SLOP_PX = 6;
@@ -285,7 +287,11 @@ function loadDictionary() {
       return r.json();
     })
     .then((data) => {
-      localDict = data;
+      // Every spelling, including "__proto__", must be an ordinary key.
+      localDict = Object.setPrototypeOf(data, null);
+      for (const word of Object.keys(data)) {
+        maxHeadwordLength = Math.max(maxHeadwordLength, word.length);
+      }
       window.localDict = localDict;
       console.log("Dictionary loaded");
       const content = document.querySelector(".book-content");
@@ -318,8 +324,9 @@ function mergeGeneratedDictionaryWords(words) {
 
   let added = 0;
   for (const [word, raw] of Object.entries(words)) {
-    if (!localDict[word]) {
+    if (!Object.hasOwn(localDict, word)) {
       localDict[word] = toGeneratedDictionaryEntry(raw);
+      maxHeadwordLength = Math.max(maxHeadwordLength, word.length);
       generatedWords.add(word);
       added++;
     }
@@ -388,7 +395,8 @@ function normalizeReferencePinyin(pinyin) {
 }
 
 function dictionaryResultForWord(word, pinyin = "", pair = {}) {
-  const rawEntry = localDict?.[word];
+  if (!localDict || !Object.hasOwn(localDict, word)) return null;
+  const rawEntry = localDict[word];
   if (!rawEntry) return null;
 
   const allEntries = rawEntry.e.map((entry) => ({
@@ -427,16 +435,33 @@ function dictionaryResultForWord(word, pinyin = "", pair = {}) {
 function performLookup(text) {
   if (!localDict) return [];
 
-  const cleanText = text.replace(/\s+/g, "");
-  const limit = Math.min(20, cleanText.length);
   const results = [];
+  let literal = "";
+  let collapsed = "";
+  let compact = "";
+  let sourceLength = 0;
 
-  for (let i = limit; i > 0; i--) {
-    const candidate = cleanText.substring(0, i);
-    const result = dictionaryResultForWord(candidate);
-    if (result) results.push(result);
+  for (const char of text) {
+    sourceLength += char.length;
+    if (sourceLength <= maxHeadwordLength) literal += char;
+    if (/\s/.test(char)) {
+      if (!collapsed.endsWith(" ")) collapsed += " ";
+      continue;
+    }
+
+    compact += char;
+    collapsed += char;
+    // Match the source as written, with collapsed spaces, or without spaces.
+    // Reversing puts longer spans first and exact spellings first on ties.
+    const candidates = new Set([compact, collapsed]);
+    if (sourceLength <= maxHeadwordLength) candidates.add(literal);
+    for (const word of candidates) {
+      const result = dictionaryResultForWord(word);
+      if (result) results.push({ ...result, sourceLength });
+    }
+    if (compact.length >= maxHeadwordLength) break;
   }
-  return results;
+  return results.reverse();
 }
 
 function counterpartLabel(word, entry) {

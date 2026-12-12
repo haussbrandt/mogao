@@ -74,70 +74,22 @@ bookContent.addEventListener("click", async function (e) {
   if (!localDict) {
     return;
   }
-  let range,
-    x = e.clientX,
-    y = e.clientY;
-  if (document.caretRangeFromPoint) range = document.caretRangeFromPoint(x, y);
-  else if (document.caretPositionFromPoint) {
-    const pos = document.caretPositionFromPoint(x, y);
-    range = document.createRange();
-    range.setStart(pos.offsetNode, pos.offset);
-    range.collapse(true);
-  }
-
-  let hasChinese = false;
-  let textChunk = "";
-  let startNode, startOffset;
-
-  if (range && range.startContainer.nodeType === Node.TEXT_NODE) {
-    startNode = range.startContainer;
-    startOffset = range.startOffset;
-
-    if (startOffset > 0) {
-      const tempRange = document.createRange();
-      // select the character immediately before the cursor
-      tempRange.setStart(startNode, startOffset - 1);
-      tempRange.setEnd(startNode, startOffset);
-
-      // get the bounding box of that character
-      const rects = tempRange.getClientRects();
-      for (const rect of rects) {
-        // Check if the click (x, y) is actually inside that character's box
-        if (
-          x >= rect.left &&
-          x <= rect.right &&
-          y >= rect.top &&
-          y <= rect.bottom
-        ) {
-          startOffset -= 1; // It was a right-side click, so move back 1
-          break;
-        }
-      }
-    }
-
-    textChunk = getSmartSnippet(startNode, startOffset);
-    const cleanChunk = textChunk.replace(/\s/g, "");
-    if (cleanChunk && cleanChunk[0].match(/[\u4e00-\u9fff]/)) {
-      hasChinese = true;
-      currentSentence = getSentence(startNode, startOffset);
-    }
-  }
-
-  if (!hasChinese) {
+  const lookup = lookupAtPoint(bookContent, e.clientX, e.clientY);
+  if (!lookup) {
     closePopup();
     return;
   }
 
+  const { startNode, startOffset, results } = lookup;
+  currentSentence = getSentence(startNode, startOffset);
   resetUI({ keepSpacer: true });
   contentContainer.classList.add("has-popup");
   dictionaryPopupRenderer.start("Searching...");
   popup.classList.add("visible");
 
-  const results = performLookup(textChunk);
-
   if (results.length > 0) {
     const longest = results[0];
-    highlightRange(startNode, startOffset, longest.length);
+    highlightRange(startNode, startOffset, longest.sourceLength);
     adjustScroll();
   }
   dictionaryPopupRenderer.show(results);
