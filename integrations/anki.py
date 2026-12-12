@@ -58,6 +58,10 @@ ANKI_MODEL_CSS = """\
   font-family: Georgia;
   font-size: 16px;
 }
+.english > .entry-counterpart {
+  text-align: center;
+  font-size: 18px;
+}
 .meaningSent {
   font-family: Georgia;
   font-size: 16px;
