@@ -32,6 +32,7 @@ from books.library import (
     save_progress,
     save_settings,
 )
+from core.characters import normalize_radicals
 from core.config import settings
 from core.coverage import (
     manage_coverage_jobs,
@@ -48,7 +49,6 @@ from core.known_words import load_local_vocabulary
 from core.known_words import router as known_words_router
 from core.middleware import AuthMiddleware, PlaybackGZipMiddleware
 from core.paths import get_book_path, get_book_progress_path, unique_temp_path
-from core.radicals import normalize_radicals
 from core.status import build_status
 from integrations.anki import (
     call_anki_async,

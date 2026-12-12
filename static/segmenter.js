@@ -147,7 +147,6 @@ const SENTENCE_END_RE = /(?<=[。！？…]+)/u;
 const TEXT_BLOCK_SELECTOR = "p,div,h1,h2,h3,h4,h5,h6,li,blockquote,pre,td,th";
 const ANNOTATION_SELECTOR = ".seg-known,.seg-unknown,.seg-i1,.seg-oov";
 const NON_READING_SELECTOR = "rt,rp,script,style," + ANNOTATION_SELECTOR;
-const CHINESE_RE = /\p{Script=Han}/u;
 
 function classifyWord(word, dict, known) {
   if (isPunct(word)) return "punct";

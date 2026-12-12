@@ -23,6 +23,7 @@ from fastapi import APIRouter, BackgroundTasks, File, HTTPException, Request, Up
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import AnyHttpUrl, BaseModel, field_validator
 
+from core.characters import count_chinese_characters, normalize_radicals
 from core.config import settings
 from core.coverage import (
     VOCABULARY_STATS_FILENAME,
@@ -40,7 +41,6 @@ from core.paths import (
     get_video_progress_path,
     unique_temp_path,
 )
-from core.radicals import normalize_radicals
 from integrations.anki import (
     call_anki_async,
     delete_suspended_anki_word,
@@ -482,7 +482,7 @@ def _stage_subtitles(source: BinaryIO, destination: Path) -> int:
         subtitles = destination.read_text(encoding="utf-8")
     except UnicodeDecodeError:
         raise HTTPException(status_code=400, detail="Subtitles must be UTF-8 encoded")
-    return sum(1 for c in subtitles if "\u4e00" <= c <= "\u9fff")
+    return count_chinese_characters(subtitles)
 
 
 async def _change_subtitles(video_id: UUID, source: BinaryIO | None = None) -> None:
@@ -604,11 +604,8 @@ def pick_best_subtitle(temp_filename: str | os.PathLike[str]) -> str | None:
         text = re.sub(r"^\d+\s*$", "", text, flags=re.MULTILINE)
         text = re.sub(r"\d{2}:\d{2}:\d{2},\d+ --> \d{2}:\d{2}:\d{2},\d+", "", text)
         text = re.sub(r"<[^>]+>", "", text)
-        chars = [c for c in text if not c.isspace()]
-        if not chars:
-            return 0
-        chinese = [c for c in chars if "\u4e00" <= c <= "\u9fff"]
-        return len(chinese) / len(chars)
+        chars = "".join(text.split())
+        return count_chinese_characters(chars) / len(chars) if chars else 0.0
 
     scored = [(path, chinese_char_ratio(path)) for path in candidates]
     scored.sort(key=lambda x: x[1], reverse=True)
@@ -695,7 +692,7 @@ def install_downloaded_subtitles(output_dir: Path, subtitle_path: Path) -> None:
     try:
         with subtitle_path.open(encoding="utf-8") as subtitle_file:
             subtitles = subtitle_file.read()
-        character_count = sum(1 for c in subtitles if "\u4e00" <= c <= "\u9fff")
+        character_count = count_chinese_characters(subtitles)
 
         with metadata_path.open("rb") as metadata_file:
             video: Video = pickle.load(metadata_file)

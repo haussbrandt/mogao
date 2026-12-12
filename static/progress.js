@@ -23,8 +23,10 @@ function saveProgress(percentage) {
     .catch((error) => console.error("Failed to save progress:", error));
 }
 
+const chineseCharsRegex = new RegExp(CHINESE_RE.source, "gu");
+
 function countChineseChars(str) {
-  const matches = str.match(/[\u4e00-\u9fff]/g);
+  const matches = str.match(chineseCharsRegex);
   return matches ? matches.length : 0;
 }
 
@@ -69,17 +71,16 @@ function countReadCharacters() {
       const range = document.createRange();
       range.selectNodeContents(node);
 
-      const textByteLength = text.length;
-
       // Binary search to find the last visible character
       let left = 0;
-      let right = textByteLength;
+      let right = text.length + 1;
       let lastVisible = 0;
 
       while (left < right) {
         const mid = Math.floor((left + right) / 2);
         range.setStart(node, 0);
-        range.setEnd(node, mid);
+        const end = characterStart(text, mid);
+        range.setEnd(node, end);
 
         const rects = range.getClientRects();
         if (rects.length === 0) {
@@ -91,7 +92,7 @@ function countReadCharacters() {
         const rectBottom = lastRect.bottom - containerRect.top + scrollTop;
 
         if (rectBottom <= viewportBottom) {
-          lastVisible = mid;
+          lastVisible = end;
           left = mid + 1;
         } else {
           right = mid;

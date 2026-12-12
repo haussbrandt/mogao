@@ -16,6 +16,7 @@ import nh3
 from bs4 import BeautifulSoup
 from ebooklib import epub
 
+from core.characters import count_chinese_characters
 from core.config import settings
 
 UNSAFE_LINK_SCHEMES = {"data", "javascript", "vbscript"}
@@ -417,9 +418,7 @@ def generate_book(path, library_dir) -> Book:
             final_html = EPUB_HTML_CLEANER.clean(html_fragment)
             clean_soup = BeautifulSoup(final_html, "html.parser")
             chapter_text = extract_plain_text(clean_soup)
-            chapter_characters = sum(
-                1 for c in chapter_text if "\u4e00" <= c <= "\u9fff"
-            )
+            chapter_characters = count_chinese_characters(chapter_text)
             total_characters += chapter_characters
             chapter_index = spine_indices[normalize_epub_path(item.get_name())]
             chapter = ChapterContent(

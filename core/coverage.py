@@ -30,9 +30,9 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
 from core import known_words
+from core.characters import CHINESE_RE, normalize_radicals, normalize_word_keys
 from core.config import settings
 from core.paths import get_book_path, get_video_path
-from core.radicals import normalize_radicals, normalize_word_keys
 from integrations import anki
 
 logger = logging.getLogger(__name__)
@@ -55,15 +55,6 @@ OOV_PENALTY = math.log(50_001)
 RANK_EPSILON = 1e-10
 NUMBERS = set("零一二三四五六七八九十百千万亿两萬億兩〇")
 BU_IDIOMS = {"不得了", "不要紧", "不要緊", "不得不", "不由得"}
-# Unicode 17 Script=Han, including characters newer than Python's unicodedata.
-CHINESE_RE = re.compile(
-    r"[\u2e80-\u2e99\u2e9b-\u2ef3\u2f00-\u2fd5\u3005\u3007\u3021-\u3029\u3038-\u303b"
-    r"\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufa6d\ufa70-\ufad9"
-    r"\U00016fe2-\U00016fe3\U00016ff0-\U00016ff6\U00020000-\U0002a6df"
-    r"\U0002a700-\U0002b81d\U0002b820-\U0002cead\U0002ceb0-\U0002ebe0"
-    r"\U0002ebf0-\U0002ee5d\U0002f800-\U0002fa1d\U00030000-\U0003134a"
-    r"\U00031350-\U00033479]"
-)
 BLOCKS = set("p div h1 h2 h3 h4 h5 h6 li blockquote pre td th".split())
 EXCLUDED = {"rt", "rp", "script", "style"}
 _vocabulary_stats_locks = WeakValueDictionary()

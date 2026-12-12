@@ -1,3 +1,5 @@
+const CHINESE_RE = /\p{Script=Han}/u;
+
 function getLookupRoot(startNode) {
   return startNode.parentElement?.closest("[data-lookup-root]") || bookContent;
 }
@@ -87,7 +89,10 @@ function lookupAtPoint(root, x, y) {
 
   if (offset === node.length || /\s/.test(node.data[offset])) return null;
   const results = performLookup(readingCharacters(node, offset));
-  if (!results.length && !/^\p{Script=Han}/u.test(node.data.slice(offset))) return null;
+  if (!results.length) {
+    const character = String.fromCodePoint(node.data.codePointAt(offset));
+    if (!CHINESE_RE.test(character)) return null;
+  }
   return { startNode: node, startOffset: offset, results };
 }
 

@@ -8,6 +8,11 @@ import tempfile
 from datetime import datetime
 from typing import Optional
 
+from core.characters import (
+    count_chinese_characters,
+    normalize_radicals,
+    normalize_word_keys,
+)
 from core.config import settings
 from core.coverage import refresh_coverage
 from core.paths import (
@@ -16,7 +21,6 @@ from core.paths import (
     get_video_dict_path,
     get_video_path,
 )
-from core.radicals import normalize_radicals, normalize_word_keys
 from integrations.llm_client import LLMResponseError, generate_json
 
 logger = logging.getLogger(__name__)
@@ -141,7 +145,7 @@ def _chunk_spine(spine) -> list[str]:
     current_count: int = 0
 
     for chapter in spine:
-        ch_chars = sum(1 for c in chapter.text if "\u4e00" <= c <= "\u9fff")
+        ch_chars = count_chinese_characters(chapter.text)
         if current_count + ch_chars > CHUNK_SIZE_CHARS and current_texts:
             chunks.append("\n\n".join(current_texts))
             current_texts = [chapter.text]
@@ -180,7 +184,7 @@ def _chunk_subtitles(subtitles) -> list[str]:
             lines.append(cleaned)
 
     for line in lines:
-        ch_chars = sum(1 for c in line if "\u4e00" <= c <= "\u9fff")
+        ch_chars = count_chinese_characters(line)
         if current_count + ch_chars > CHUNK_SIZE_CHARS and current_texts:
             chunks.append("\n".join(current_texts))
             current_texts = [line]

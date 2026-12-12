@@ -15,9 +15,9 @@ import requests
 from elevenlabs.client import ElevenLabs
 
 from core import coverage
+from core.characters import normalize_radicals
 from core.config import AnkiKnownSource, settings
 from core.paths import named_temp_path
-from core.radicals import normalize_radicals
 from integrations.llm_client import LLMResponseError, generate_json
 
 logger = logging.getLogger(__name__)

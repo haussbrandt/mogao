@@ -1,4 +1,4 @@
-"""One-to-one radical substitutions for word matching, never for display."""
+"""Chinese character counting and radical normalization for word matching."""
 
 import json
 import re
@@ -17,6 +17,7 @@ _RADICAL = re.compile(r"[\u2e80-\u2fd5]")
 
 
 def normalize_radicals(text: str) -> str:
+    """Substitute radicals one-to-one for matching, never for display."""
     return text.translate(_TABLE) if _RADICAL.search(text) else text
 
 
@@ -30,3 +31,18 @@ def normalize_word_keys(words: dict) -> dict:
         ):
             result[word] = value
     return result
+
+
+# Unicode 17 Script=Han, including characters newer than Python's unicodedata.
+CHINESE_RE = re.compile(
+    r"[\u2e80-\u2e99\u2e9b-\u2ef3\u2f00-\u2fd5\u3005\u3007\u3021-\u3029\u3038-\u303b"
+    r"\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufa6d\ufa70-\ufad9"
+    r"\U00016fe2-\U00016fe3\U00016ff0-\U00016ff6\U00020000-\U0002a6df"
+    r"\U0002a700-\U0002b81d\U0002b820-\U0002cead\U0002ceb0-\U0002ebe0"
+    r"\U0002ebf0-\U0002ee5d\U0002f800-\U0002fa1d\U00030000-\U0003134a"
+    r"\U00031350-\U00033479]"
+)
+
+
+def count_chinese_characters(text: str) -> int:
+    return sum(1 for _ in CHINESE_RE.finditer(text))

@@ -13,8 +13,8 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
 from core import coverage
+from core.characters import normalize_radicals, normalize_word_keys
 from core.config import settings
-from core.radicals import normalize_radicals, normalize_word_keys
 
 router = APIRouter(prefix="/api/known-words")
 _lock = threading.RLock()
