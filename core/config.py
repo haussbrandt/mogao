@@ -98,7 +98,6 @@ class DictionaryGeneration(SettingsModel):
     enabled: bool
     base_url: str
     llm: str
-    chunk_size: PositiveInt
     requests_per_minute: PositiveInt
 
 

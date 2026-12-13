@@ -179,6 +179,13 @@ def _dictionary_job(content_type: str, item_id: str, title: str, state: dict) ->
         "done": "Complete",
         "error": "Error",
     }
+    stage = {
+        "extract": "Extracting terms",
+        "define": "Defining terms",
+        "correct": "Checking entries",
+    }.get(state.get("stage"))
+    if stage:
+        labels.update(processing=stage, error=f"{stage} failed")
     return {
         "kind": content_type,
         "id": item_id,

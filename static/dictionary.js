@@ -326,6 +326,8 @@ function toGeneratedDictionaryEntry(raw) {
     e: (raw.e || []).map((entry) => ({
       p: entry.p || "",
       d: entry.d || [],
+      t: entry.t,
+      s: entry.s,
     })),
     llm: true,
   };
@@ -485,11 +487,13 @@ function performLookup(text) {
 }
 
 function counterpartLabel(word, entry) {
+  const forms = [];
+  if (entry.t && entry.t !== word) forms.push(`T: ${entry.t}`);
+  if (entry.s && entry.s !== word) forms.push(`S: ${entry.s}`);
+  if (!forms.length) return null;
   const label = document.createElement("div");
   label.className = "entry-counterpart";
-  if (entry.t && entry.t !== word) label.textContent = `T: ${entry.t}`;
-  else if (entry.s && entry.s !== word) label.textContent = `S: ${entry.s}`;
-  else return null;
+  label.textContent = forms.join(" · ");
   return label;
 }
 
@@ -500,6 +504,7 @@ function referenceTargets(traditional, simplified, entry, currentWord) {
     { word: traditional, s: simplified },
     { word: simplified, t: traditional },
   ];
+  if (entry.t && entry.s) return targets;
   const preferred = entry.t ? targets[1] : entry.s ? targets[0] : null;
   // Keep the original pair visible for shared senses, self-references and
   // missing headwords. The other spelling can still be a usable link.

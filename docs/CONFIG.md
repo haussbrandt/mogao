@@ -131,5 +131,4 @@ from those used for text postprocessing.
 | `dictionary_generation.enabled` | Boolean | Enables supplemental dictionary generation for books and videos. |
 | `dictionary_generation.base_url` | String | OpenAI-compatible API base URL. Mogao appends `/chat/completions` unless it is already present. |
 | `dictionary_generation.llm` | String | Model identifier sent to that API. |
-| `dictionary_generation.chunk_size` | Positive integer | Approximate number of Chinese characters grouped into each book or subtitle request. A single chapter or subtitle line may make a chunk larger. This may need tweaking. From my observations, when it was set too high, the model would skip a lot of vocabulary we would like it to define and when it was set too low, it was picking very common words. |
 | `dictionary_generation.requests_per_minute` | Positive integer | Rate limit for dictionary generation requests, shared across concurrent jobs. This was added, because the API I was using had a pretty low limit of RPM. |

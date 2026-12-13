@@ -46,7 +46,7 @@ _library_sync = threading.Event()
 _syncing = False
 _running = False
 _anki_revision = 0
-VOCABULARY_STATS_VERSION = 4
+VOCABULARY_STATS_VERSION = 6
 WINDOW_SIZE = 1000
 BASE_DICTIONARY = Path(__file__).resolve().parent.parent / "static" / "dict.json"
 VOCABULARY_STATS_FILENAME = "coverage.json"
@@ -164,7 +164,15 @@ def html_blocks(html: str) -> list[str]:
         if block is not previous_block:
             groups.append([])
             previous_block = block
-        groups[-1].append(str(node))
+        # A newline in <pre> ends tap lookup even inside an inline element.
+        if ("\n" in node or "\r" in node) and any(
+            p.name == "pre" for p in node.parents
+        ):
+            first, *rest = re.split(r"\r\n?|\n", str(node))
+            groups[-1].append(first)
+            groups.extend([line] for line in rest)
+        else:
+            groups[-1].append(str(node))
     return ["".join(group) for group in groups]
 
 
@@ -176,7 +184,8 @@ def subtitle_sections(text: str):
         if len(lines) < 3 or " --> " not in lines[1]:
             continue
         label = lines[1].split(" --> ")[0]
-        yield label, [re.sub(r"<[^>]+>", "", " ".join(lines[2:]))]
+        # The player renders each newline as a hard lookup boundary.
+        yield label, re.sub(r"<[^>]+>", "", "\n".join(lines[2:])).split("\n")
 
 
 def build_vocabulary_stats(
@@ -284,7 +293,7 @@ def file_signature(path: Path):
 
 
 @lru_cache(maxsize=1)
-def _load_base_dictionary(signature: tuple):
+def load_base_dictionary(signature: tuple):
     return normalize_word_keys(json.loads(BASE_DICTIONARY.read_text(encoding="utf-8")))
 
 
@@ -365,7 +374,7 @@ def _build_or_load_vocabulary_stats(
     if not build:
         return None, "analysing"
     destination = folder / VOCABULARY_STATS_FILENAME
-    dictionary = dict(_load_base_dictionary(tuple(before[4])))
+    dictionary = dict(load_base_dictionary(tuple(before[4])))
     # Match dictionary.js: generated entries do not replace base entries.
     for word in state.get("words", {}):
         dictionary.setdefault(normalize_radicals(word), {"f": 100})

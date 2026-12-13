@@ -311,6 +311,8 @@ function initializeCoverage() {
       heading.appendChild(wordButton);
       article.appendChild(heading);
       for (const entry of raw.e || []) {
+        const label = counterpartLabel(word, entry);
+        if (label) article.appendChild(label);
         const pronunciation = document.createElement("p");
         pronunciation.className = "custom-dictionary-pinyin";
         pronunciation.textContent = entry.p || "";

@@ -60,9 +60,10 @@ from integrations.anki import (
     validate_anki_configuration,
 )
 from integrations.llm_processor import (
+    cancel_book_dictionary_job,
     load_book_dict,
-    process_book_background,
     resume_interrupted_processing,
+    schedule_book_dictionary_job,
     schedule_book_dictionary_retry,
     schedule_video_dictionary_retry,
 )
@@ -458,7 +459,7 @@ async def upload_book(files: list[UploadFile] = File(...)):
 
             book_id = str(book.metadata.generate_key())
             if settings.dictionary_generation.enabled:
-                asyncio.create_task(process_book_background(book_id, book))
+                schedule_book_dictionary_job(book_id, book)
             else:
                 asyncio.create_task(refresh_coverage("books", book_id))
 
@@ -482,6 +483,7 @@ async def delete_book(book_id: UUID):
 
     if os.path.exists(book_path):
         try:
+            cancel_book_dictionary_job(book_id_string)
             shutil.rmtree(book_path)
             load_book_cached.cache_clear()
         except Exception:
