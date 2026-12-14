@@ -22,6 +22,8 @@ logger = logging.getLogger(__name__)
 
 
 class DictionaryEntry(BaseModel):
+    t: str | None = Field(default=None, max_length=128)
+    s: str | None = Field(default=None, max_length=128)
     p: str = Field(default="", max_length=256)
     d: list[Annotated[str, Field(max_length=10000)]] = Field(
         min_length=1, max_length=128
@@ -76,6 +78,9 @@ def load_generated_word_definitions(known: set[str]) -> dict:
                     ):
                         continue
                     cleaned = {"p": entry.get("p", ""), "d": entry["d"]}
+                    for key in ("t", "s"):
+                        if isinstance(entry.get(key), str):
+                            cleaned[key] = entry[key]
                     target = result.setdefault(word, {"e": []})["e"]
                     if cleaned not in target:
                         target.append(cleaned)
@@ -109,7 +114,7 @@ def load_local_vocabulary() -> dict:
         ):
             raise ValueError("Invalid local vocabulary file")
         words = {
-            word: WordDefinition.model_validate(raw).model_dump()
+            word: WordDefinition.model_validate(raw).model_dump(exclude_none=True)
             if raw is not None
             else None
             for word, raw in sorted(normalize_word_keys(words).items())
@@ -152,7 +157,7 @@ def set_local_known(
         previous = dict(words)
         if known:
             if definition is not None:
-                words[word] = definition.model_dump()
+                words[word] = definition.model_dump(exclude_none=True)
             else:
                 words.setdefault(word, None)
         else:
