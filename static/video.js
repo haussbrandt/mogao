@@ -242,13 +242,14 @@ let selectedSubIndex = -1;
 let activeLookupRoot = overlay;
 
 const dictionaryPopupRenderer = createDictionaryPopupRenderer(popBody, {
-  createEntryAction({ item, entry, definitionsHTML }) {
+  createEntryAction({ item, entry, language, definitionsHTML }) {
     if (!window.MOGAO_CONFIG.ankiEnabled) return null;
 
     const button = document.createElement("button");
     button.type = "button";
     button.className = "anki-btn";
     button.dataset.word = item.word;
+    button.dataset.language = language;
     button.dataset.pinyin = entry.pinyin;
     button.dataset.defs = encodeBase64Utf8(definitionsHTML);
     button.dataset.segmentedsubs = JSON.stringify(
@@ -491,6 +492,9 @@ async function loadTrack(script) {
   closePopup();
   activeLookupRoot = overlay;
   activeTrack = track;
+  const language = window.MOGAO_CONFIG.trackLanguages[script];
+  overlay.lang = language;
+  transcriptLines.lang = language;
   replaceGeneratedDictionaryWords(track.words);
   segmentedSubs = track.cues;
   pinnedSubtitleIndex = -1;
@@ -680,7 +684,7 @@ function lookupSubtitle(e) {
   if (results.length > 0) {
     highlightRange(startNode, startOffset, results[0].sourceLength);
   }
-  dictionaryPopupRenderer.show(results);
+  dictionaryPopupRenderer.show(results, overlay.lang);
 }
 
 overlay.addEventListener("click", lookupSubtitle);

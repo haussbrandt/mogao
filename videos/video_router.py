@@ -35,6 +35,7 @@ from core.coverage import (
 )
 from core.dependencies import postprocessor, templates
 from core.known_words import load_local_vocabulary
+from core.language import script_hint, title_language
 from core.paths import (
     SCRIPTS,
     Script,
@@ -49,11 +50,11 @@ from core.paths import (
     video_tracks,
 )
 from integrations.anki import (
+    anki_sentence,
     call_anki_async,
     delete_suspended_anki_word,
     get_anki_word_sets,
     get_suspended_anki_words,
-    underline_word,
 )
 from integrations.llm_processor import (
     cancel_video_dictionary_job,
@@ -255,6 +256,7 @@ class NewCardFromVideoRequest(BaseModel):
     pinyin: str
     sentence: str
     definitions: str
+    language: str | None = None
     replace_suspended: bool = False
     start: float
     end: float
@@ -281,7 +283,9 @@ async def create_new_anki_card_from_video(data: NewCardFromVideoRequest):
         "fields": {
             settings.anki.fields.word: word,
             settings.anki.fields.pinyin: data.pinyin,
-            settings.anki.fields.sentence: underline_word(data.sentence, word),
+            settings.anki.fields.sentence: anki_sentence(
+                data.sentence, word, data.language
+            ),
             settings.anki.fields.meaning: data.definitions,
         },
         "audio": [
@@ -606,19 +610,6 @@ async def remove_subtitles(video_id: UUID, script: Script):
     return {"status": "ok"}
 
 
-def _subtitle_script(tag: str) -> tuple[Script | None, int]:
-    parts = tag.lower().replace("_", "-").split("-")
-    for part in parts[1:]:
-        if part in ("hans", "hant"):
-            return ("simplified" if part == "hans" else "traditional"), 2
-    for part in parts[1:]:
-        if part in ("cn", "sg", "my"):
-            return "simplified", 1
-        if part in ("tw", "hk", "mo"):
-            return "traditional", 1
-    return None, 0
-
-
 def _subtitle_score(path: Path) -> float:
     text = path.read_text(encoding="utf-8-sig")
     cues = []
@@ -682,7 +673,7 @@ def select_subtitles(temp_filename: Path) -> dict[Script, tuple[Path, str]]:
         # Interrupted downloads can leave .vtt.part and fragment sidecars.
         if "." in tag or not source.is_file():
             continue
-        script, priority = _subtitle_script(tag)
+        script, priority = script_hint(tag)
         try:
             path = _as_srt(source)
             score = _subtitle_score(path)
@@ -1160,6 +1151,9 @@ async def watch_video(request: Request, video_id: UUID):
             "scripts": SCRIPTS,
             "tracks": tracks,
             "active_script": selected_script(tracks, preferences),
+            "track_languages": {
+                script: video.track_language(script) for script in tracks
+            },
             "transcript_mode": has_subtitles
             and preferences.get("subtitle_mode") == "transcript",
             "deck_words": list(deck_words),
@@ -1318,6 +1312,10 @@ async def video_library_view(request: Request):
                     {
                         "id": item,
                         "title": video.metadata.title,
+                        "title_language": title_language(video.metadata.title),
+                        "track_languages": {
+                            key: video.track_language(key) for key in tracks
+                        },
                         "duration": duration,
                         "duration_display": format_video_duration(duration),
                         "tracks": tracks,

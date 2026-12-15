@@ -1,20 +1,14 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>{{ video.metadata.title }} - Mogao</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC&display=swap"
-      rel="stylesheet"
-    />
     <link
       rel="stylesheet"
       href="{{ url_for('static', path='shared.css') }}?v=20"
     />
-    <link rel="stylesheet" href="{{ url_for('static', path='video.css') }}?v=19" />
+    <link rel="stylesheet" href="{{ url_for('static', path='video.css') }}?v=20" />
     <!-- Favicons -->
     <link
       rel="apple-touch-icon"
@@ -37,6 +31,7 @@
       rel="manifest"
       href="{{ url_for('static', path='site.webmanifest') }}"
     />
+    <link rel="stylesheet" href="{{ url_for('static', path='chinese-fonts.css') }}?v=2" />
   </head>
   <body>
     <div id="player-toolbar">
@@ -179,6 +174,7 @@
       videoId: "{{ video_id }}",
       videoBasePath: "{{ video_base_path }}",
       tracks: {{ tracks | tojson }},
+      trackLanguages: {{ track_languages | tojson }},
       activeScript: {{ active_script | tojson }},
       initialPlaybackTime: {{ initial_playback_time | tojson }},
       initialPlaybackRate: {{ initial_playback_rate | tojson }},
@@ -193,7 +189,7 @@
 
   <script src="{{ url_for('static', path='textprocessor.js') }}?v=7"></script>
   {% if anki_enabled %}
-    <script src="{{ url_for('static', path='anki.js') }}?v=8"></script>
+    <script src="{{ url_for('static', path='anki.js') }}?v=9"></script>
   {% endif %}
   {% if anki_enabled %}
   <link rel="stylesheet" href="{{ url_for('static', path='known_words.css') }}?v=4" />
@@ -201,8 +197,8 @@
   {% endif %}
   {% include "radicals.html" %}
   <script src="{{ url_for('static', path='segmenter.js') }}?v=12"></script>
-  <script src="{{ url_for('static', path='dictionary.js') }}?v=39"></script>
+  <script src="{{ url_for('static', path='dictionary.js') }}?v=41"></script>
   <script src="{{ url_for('static', path='playback.js') }}?v=8"></script>
   <script src="{{ url_for('static', path='subtitle-playback.js') }}?v=7"></script>
-  <script src="{{ url_for('static', path='video.js' )}}?v=24"></script>
+  <script src="{{ url_for('static', path='video.js') }}?v=26"></script>
 </html>

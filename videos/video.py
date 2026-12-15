@@ -17,7 +17,8 @@ from datetime import datetime
 from fractions import Fraction
 from pathlib import Path
 
-from core.paths import get_video_path, unique_temp_path
+from core.language import chinese_tag
+from core.paths import Script, get_video_path, unique_temp_path
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +108,12 @@ class Video:
     traditional_character_count: int = 0
     subtitle_language: str | None = None
     traditional_subtitle_language: str | None = None
+
+    def track_language(self, script: Script) -> str:
+        # Manual uploads have no source tag, but the user chose a script.
+        if script == "traditional":
+            return chinese_tag(self.traditional_subtitle_language) or "zh-Hant"
+        return chinese_tag(self.subtitle_language) or "zh-Hans"
 
     def set_subtitle_metadata(self, script, count, language=None):
         if script == "traditional":

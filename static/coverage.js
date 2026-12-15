@@ -269,7 +269,7 @@ function initializeCoverage() {
       // Keep the known-word action available even for dictionary misses.
       lookupRenderer.show([result || {
         word, entries: [{ pinyin: "", definitions: ["No definition found."] }],
-      }]);
+      }], selectedButton.dataset.language);
     } catch (error) {
       if (request !== lookupRequest) return;
       loading.textContent = "Could not load dictionary. Close and try again.";
@@ -308,6 +308,7 @@ function initializeCoverage() {
       const wordButton = document.createElement("button");
       wordButton.type = "button";
       wordButton.className = "custom-dictionary-word";
+      wordButton.lang = selectedButton.dataset.language;
       wordButton.textContent = word;
       wordButton.setAttribute("aria-label", `Look up ${word}`);
       wordButton.addEventListener("click", () => void openLookup(word));
@@ -320,7 +321,7 @@ function initializeCoverage() {
         pronunciation.className = "custom-dictionary-pinyin";
         pronunciation.textContent = entry.p || "";
         article.appendChild(pronunciation);
-        article.appendChild(createDefinitionList(entry.d || [], word));
+        article.appendChild(createDefinitionList(entry.d || [], word, entry, wordButton.lang));
       }
       fragment.appendChild(article);
     }
@@ -427,6 +428,7 @@ function initializeCoverage() {
       const chip = document.createElement("button");
       chip.type = "button";
       chip.className = "coverage-word";
+      chip.lang = selectedButton.dataset.language;
       chip.textContent = `${item.word} × ${item.count}`;
       chip.title = item.unrecognized ? "Look up · Unrecognized word" : "Look up";
       chip.addEventListener("click", () => void openLookup(item.word));
@@ -603,7 +605,9 @@ function initializeCoverage() {
           scripts.append(tab);
         }
       }
-      document.getElementById("coverage-item-title").textContent = button.dataset.coverageTitle;
+      const title = document.getElementById("coverage-item-title");
+      title.lang = button.closest("[data-sort-card]").querySelector(".book-title, .video-title").lang;
+      title.textContent = button.dataset.coverageTitle;
       // Cached coverage renders synchronously and needs the visible chart width.
       dialog.showModal();
       lockLibraryScroll();

@@ -9,13 +9,14 @@ let currentSentence = "";
 let isAutoScrolling = false;
 
 const dictionaryPopupRenderer = createDictionaryPopupRenderer(popBody, {
-  createEntryAction({ item, entry, definitionsHTML }) {
+  createEntryAction({ item, entry, language, definitionsHTML }) {
     if (!window.MOGAO_CONFIG.ankiEnabled) return null;
 
     const button = document.createElement("button");
     button.type = "button";
     button.className = "anki-btn";
     button.dataset.word = item.word;
+    button.dataset.language = language;
     button.dataset.pinyin = entry.pinyin;
     button.dataset.defs = encodeBase64Utf8(definitionsHTML);
     window.configureAnkiButton(button, item.word);
@@ -81,6 +82,7 @@ bookContent.addEventListener("click", async function (e) {
   }
 
   const { startNode, startOffset, results } = lookup;
+  const language = startNode.parentElement.closest("[lang]").lang;
   currentSentence = getSentence(startNode, startOffset);
   resetUI({ keepSpacer: true });
   contentContainer.classList.add("has-popup");
@@ -92,5 +94,5 @@ bookContent.addEventListener("click", async function (e) {
     highlightRange(startNode, startOffset, longest.sourceLength);
     adjustScroll();
   }
-  dictionaryPopupRenderer.show(results);
+  dictionaryPopupRenderer.show(results, language);
 });

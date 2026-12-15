@@ -26,13 +26,15 @@ from pydantic import BaseModel
 
 from books.book import generate_book
 from books.library import (
+    book_languages,
+    chapter_language,
     load_book_cached,
     load_progress,
     load_settings,
     save_progress,
     save_settings,
 )
-from core.characters import normalize_radicals
+from core.characters import CHINESE_RE, normalize_radicals
 from core.config import settings
 from core.coverage import (
     manage_coverage_jobs,
@@ -51,12 +53,12 @@ from core.middleware import AuthMiddleware, PlaybackGZipMiddleware
 from core.paths import TrackId, get_book_path, get_book_progress_path, unique_temp_path
 from core.status import build_status
 from integrations.anki import (
+    anki_sentence,
     call_anki_async,
     delete_suspended_anki_word,
     ensure_anki_available,
     get_anki_word_sets,
     get_suspended_anki_words,
-    underline_word,
     validate_anki_configuration,
 )
 from integrations.llm_processor import (
@@ -218,6 +220,7 @@ class NewCardRequest(BaseModel):
     pinyin: str
     sentence: str
     definitions: str
+    language: str | None = None
     replace_suspended: bool = False
 
 
@@ -239,7 +242,9 @@ async def create_new_anki_card(data: NewCardRequest):
         "fields": {
             settings.anki.fields.word: word,
             settings.anki.fields.pinyin: data.pinyin,
-            settings.anki.fields.sentence: underline_word(data.sentence, word),
+            settings.anki.fields.sentence: anki_sentence(
+                data.sentence, word, data.language
+            ),
             settings.anki.fields.meaning: data.definitions,
         },
         "tags": tags,
@@ -294,11 +299,19 @@ async def library_view(request: Request):
                     else None
                 )
 
+                language, title_language = await asyncio.to_thread(
+                    book_languages, item, book.processed_at
+                )
                 books.append(
                     {
                         "id": item,
                         "title": book.metadata.title,
-                        "author": ", ".join(book.metadata.authors),
+                        "language": language,
+                        "title_language": title_language,
+                        "authors": [
+                            (name, language if CHINESE_RE.search(name) else None)
+                            for name in book.metadata.authors
+                        ],
                         "chapters": len(book.spine),
                         "character_count": getattr(book, "character_count", 0),
                         "tagged_cards_count": len(tagged_card_ids),
@@ -543,6 +556,9 @@ async def read_chapter(request: Request, book_id: UUID, chapter_index: int):
         initial_scroll_percentage = progress.get("scroll_percentage", 0.0)
 
     current_chapter = book.spine[chapter_index]
+    language, title_language = await asyncio.to_thread(
+        book_languages, book_id_string, book.processed_at
+    )
     prev_idx = chapter_index - 1 if chapter_index > 0 else None
     next_idx = chapter_index + 1 if chapter_index < len(book.spine) - 1 else None
     deck_words = set()
@@ -559,6 +575,9 @@ async def read_chapter(request: Request, book_id: UUID, chapter_index: int):
             "request": request,
             "book": book,
             "current_chapter": current_chapter,
+            "chapter_language": chapter_language(current_chapter, language),
+            "language": language,
+            "title_language": title_language,
             "chapter_index": chapter_index,
             "book_id": book_id_string,
             "prev_idx": prev_idx,

@@ -111,3 +111,19 @@ Except as contained in this notice, the name of a copyright holder shall
 not be used in advertising or otherwise to promote the sale, use or other
 dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
+
+## Noto Sans CJK SC and Noto Sans CJK TC
+
+© 2014-2021 Adobe (http://www.adobe.com/).
+Source: https://github.com/notofonts/noto-cjk/tree/Sans2.004/Sans
+License: SIL Open Font License 1.1 (see static/fonts/LICENSE)
+
+The WOFF2 files in static/fonts are subsets of the static CFF faces in
+NotoSansCJK-Regular.ttc and NotoSansCJK-Bold.ttc, version 2.004. For each
+Unicode range in the stylesheets, the SC (face index 2) and TC (face index 3)
+fonts were subset with HarfBuzz and compressed with woff2_compress.
+
+Unicode ranges adapted from @fontsource-variable/noto-sans-sc and
+@fontsource-variable/noto-sans-tc 5.3.2 (Google Inc., SIL Open Font License 1.1).
+https://fontsource.org/fonts/noto-sans-sc
+https://fontsource.org/fonts/noto-sans-tc

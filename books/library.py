@@ -2,16 +2,17 @@ import json
 import logging
 import os
 import pickle
+from collections import Counter
 from functools import lru_cache
 from typing import Optional
 
-from books.book import Book
+from books.book import Book, ChapterContent
+from core.language import display_language, title_language
 from core.paths import (
     get_book_path,
     get_book_progress_path,
     get_book_settings_path,
 )
-
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +37,29 @@ def load_book_cached(folder_name: str) -> Optional[Book]:
     except Exception:
         logger.exception(f"Error loading book {folder_name}")
         return None
+
+
+@lru_cache(maxsize=1024)
+def book_languages(folder_name: str, processed_at: str) -> tuple[str, str | None]:
+    """Cache the book and title languages separately from the full books.
+
+    The import timestamp invalidates the result when a book is replaced.
+    """
+    book = load_book_cached(folder_name)
+    if not book:
+        return "zh", None
+    counts = Counter()
+    for chapter in book.spine:
+        counts.update(chapter.text)
+    language = display_language(counts, book.metadata.language or "zh")
+    return language, title_language(book.metadata.title, language)
+
+
+def chapter_language(chapter: ChapterContent, book_language: str) -> str:
+    if not chapter.language:
+        return book_language
+    # Scrapers sometimes put the same incorrect html lang on every chapter.
+    return display_language(Counter(chapter.text), chapter.language)
 
 
 def save_progress(book_id: str, chapter_index: int, scroll_percentage: float = 0.0):

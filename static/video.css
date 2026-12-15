@@ -370,7 +370,6 @@ body {
   text-align: center;
   padding: 0 5%;
   pointer-events: auto;
-  font-family: "Noto Serif SC", serif;
   transition: bottom 0.25s cubic-bezier(0.1, 0.7, 0.1, 1);
 }
 
@@ -428,7 +427,6 @@ body {
   flex-direction: column;
   background: var(--bg-base);
   border-left: 1px solid var(--border);
-  font-family: "Noto Serif SC", serif;
   transition: margin-bottom 0.25s cubic-bezier(0.1, 0.7, 0.1, 1);
 }
 

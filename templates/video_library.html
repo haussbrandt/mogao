@@ -6,7 +6,7 @@
     <title>Videos - Mogao</title>
     <link
       rel="stylesheet"
-      href="{{ url_for('static', path='library.css') }}?v=1"
+      href="{{ url_for('static', path='library.css') }}?v=2"
     />
     <!-- Favicons -->
     <link
@@ -30,6 +30,7 @@
       rel="manifest"
       href="{{ url_for('static', path='site.webmanifest') }}"
     />
+    <link rel="stylesheet" href="{{ url_for('static', path='chinese-fonts.css') }}?v=2" />
   </head>
   <body data-anki-enabled="{{ anki_enabled | tojson }}" data-video-base-path="{{ video_base_path }}">
     <div class="container">
@@ -143,7 +144,7 @@
             <div class="no-cover">No Cover</div>
             {% endif %}
           </div>
-          <div class="video-title">{{ video.title }}</div>
+          <div class="video-title"{% if video.title_language %} lang="{{ video.title_language }}"{% endif %}>{{ video.title }}</div>
           <div class="video-meta">
             {{ video.duration_display }}<br />
             {{"{:,}".format(video.character_count).replace(',', ' ') }}
@@ -158,7 +159,7 @@
             {% for script, key in video.tracks.items() %}
             {% set score = video.scores[key] %}
             <button type="button" class="coverage-button" data-coverage-id="{{ key }}"
-              data-script="{{ script | title }}" data-coverage-revision="{{ score.get('revision', '') }}"
+              data-script="{{ script | title }}" data-language="{{ video.track_languages[script] }}" data-coverage-revision="{{ score.get('revision', '') }}"
               data-coverage-title="{{ video.title }}" data-dictionary-url="{{ video_base_path }}/api/video-dict/{{ key }}"
               title="Vocabulary coverage">{% if score.get('coverage') is not none %}{{ '%.1f' | format(score.coverage) }}% known{% else %}Analysing…{% endif %} ({{ script[0] | upper }})</button>
             {% endfor %}

@@ -169,7 +169,6 @@ h1 {
   flex-direction: column;
   color: var(--cover-ink);
   background: var(--cover-paper);
-  font-family: "Noto Serif SC", "Songti SC", Georgia, serif;
 }
 
 .generated-cover-palette-1 {
@@ -251,7 +250,7 @@ h1 {
   overflow-wrap: anywhere;
   flex-shrink: 0;
   font-size: 26px;
-  font-weight: 500;
+  font-weight: 700;
   line-height: 1.35;
   text-wrap: balance;
   -webkit-box-orient: vertical;

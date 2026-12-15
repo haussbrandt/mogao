@@ -78,6 +78,7 @@ document.addEventListener("DOMContentLoaded", () => {
       const lookup = document.createElement("button");
       lookup.type = "button";
       lookup.className = "known-word-lookup";
+      lookup.lang = wordLanguage(localDict?.[word]?.e);
       lookup.textContent = word;
       lookup.title = `Look up ${word}`;
       lookup.addEventListener("click", () => void openLookup(word));

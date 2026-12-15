@@ -1,0 +1,14 @@
+@import url("fonts/sc/index.css?v=2");
+@import url("fonts/tc/index.css?v=2");
+
+/* Only tag the content. The UI, English definitions and pinyin keep their fonts.
+   Try the other regional font for mixed text before falling back to the OS. */
+[lang]:lang(zh) {
+  font-family: "Mogao Noto Sans SC", "Mogao Noto Sans TC",
+    "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+[lang]:is(:lang(zh-Hant), :lang(zh-TW), :lang(zh-HK), :lang(zh-MO)) {
+  font-family: "Mogao Noto Sans TC", "Mogao Noto Sans SC",
+    "Noto Sans CJK TC", "PingFang TC", "Microsoft JhengHei", sans-serif;
+}

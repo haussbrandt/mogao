@@ -17,6 +17,7 @@ from elevenlabs.client import ElevenLabs
 from core import coverage
 from core.characters import normalize_radicals
 from core.config import AnkiKnownSource, settings
+from core.language import chinese_tag, script_hint
 from core.paths import named_temp_path
 from integrations.llm_client import LLMResponseError, generate_json
 
@@ -33,13 +34,29 @@ ANKI_MODEL_CSS = """\
   color: #222222;
   background-color: #fdf6e3;
 }
+.hanzi, .sentence, .english [lang]:lang(zh) {
+  font-family: "Noto Sans CJK SC", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+.english [lang]:is(:lang(zh-Hant), :lang(zh-TW), :lang(zh-HK), :lang(zh-MO)),
+.sentence [lang]:lang(zh-Hant),
+.hanzi [lang="zh-Hant"] {
+  font-family: "Noto Sans CJK TC", "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif;
+}
+/* Keep a language hint for system fallback fonts, even without Noto installed. */
+.hanzi [lang="zh-Hant"] {
+  display: none;
+}
+.card:has(.sentence [lang="zh-Hant"]) .hanzi [lang="zh-Hans"] {
+  display: none;
+}
+.card:has(.sentence [lang="zh-Hant"]) .hanzi [lang="zh-Hant"] {
+  display: inline;
+}
 .hanzi {
-  font-family: SimSun;
   font-size: 78px;
   text-align: center;
 }
 .sentence {
-  font-family: SimSun;
   font-size: 24px;
   text-align: left;
 }
@@ -96,7 +113,22 @@ def underline_word(sentence: str, word: str) -> str:
     return "".join(parts)
 
 
-def remove_underline(sentence: str) -> str:
+def anki_sentence(sentence: str, word: str, language: str | None) -> str:
+    html = underline_word(sentence, word)
+    tag = chinese_tag(language)
+    if not tag:
+        return html
+    script, _ = script_hint(tag)
+    lang = {"traditional": "zh-Hant", "simplified": "zh-Hans"}.get(script, "zh")
+    return f'<span lang="{lang}">{html}</span>'
+
+
+def sentence_text(sentence: str) -> str:
+    # Strip only our markup before decoding literal angle brackets in the text.
+    if sentence.startswith(
+        ('<span lang="zh-Hans">', '<span lang="zh-Hant">', '<span lang="zh">')
+    ):
+        sentence = sentence.partition(">")[2].removesuffix("</span>")
     return unescape(sentence.replace("<u>", "").replace("</u>", ""))
 
 
@@ -278,7 +310,7 @@ class Postprocessor:
                 fields = card["fields"]
                 batch_data_by_note[note_id] = {
                     "id": note_id,
-                    "source_text": remove_underline(
+                    "source_text": sentence_text(
                         fields[settings.anki.fields.sentence]["value"]
                     ),
                     "source_word": fields[settings.anki.fields.word]["value"],
@@ -358,7 +390,7 @@ class Postprocessor:
                 source_text = card["fields"][settings.anki.fields.sentence]["value"]
                 source_word = card["fields"][settings.anki.fields.word]["value"]
                 logger.info(f"Adding audio to Anki note {note_id}")
-                sentence_clean = remove_underline(source_text)
+                sentence_clean = sentence_text(source_text)
                 response = self.call_elevenlabs_api(sentence_clean)
                 audio64 = response.audio_base_64
 
@@ -661,11 +693,21 @@ def _create_anki_model() -> None:
     )
 
 
+def _anki_headword() -> str:
+    # CSS selects one rendering of the same plain Word field on both sides.
+    word = _anki_field(settings.anki.fields.word)
+    return (
+        '<div class="hanzi">'
+        f'<span lang="zh-Hans">{word}</span>'
+        f'<span lang="zh-Hant">{word}</span>'
+        "</div>"
+    )
+
+
 def _anki_model_front_template() -> str:
     fields = settings.anki.fields
     return f"""\
-<div class=hanzi>{_anki_field(fields.word)}</div>
-<span style="font-family:SimSun; font-size: 22px; color: #B80000"></span>
+{_anki_headword()}
 <div class=pinyin><br></div>
 <div class=english><br></div>
 <div class=description><br></div>
@@ -676,8 +718,7 @@ def _anki_model_front_template() -> str:
 def _anki_model_back_template() -> str:
     fields = settings.anki.fields
     return f"""\
-<div class=hanzi>{_anki_field(fields.word)}</div>
-<span style="font-family:SimSun; font-size: 22px; color: #B80000;"></span>
+{_anki_headword()}
 <div class=pinyin>{_anki_field(fields.pinyin)}</div>
 <div class=english>{_anki_field(fields.meaning)}</div>
 <hr>

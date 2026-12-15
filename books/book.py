@@ -18,6 +18,7 @@ from ebooklib import epub
 
 from core.characters import count_chinese_characters
 from core.config import settings
+from core.language import chinese_tag, first_script_tag
 
 UNSAFE_LINK_SCHEMES = {"data", "javascript", "vbscript"}
 
@@ -45,6 +46,7 @@ ALLOWED_EPUB_TAGS = {
     "rp",
     "rt",
     "ruby",
+    "span",
     "strong",
     "sub",
     "sup",
@@ -139,6 +141,7 @@ class Metadata:
     title: str
     authors: list[str]
     identifiers: list[str]
+    language: str | None = None
 
     def generate_key(self) -> uuid.UUID:
         # Keep IDs stable when unrelated metadata fields are added.
@@ -160,6 +163,7 @@ class ChapterContent:
     text: str
     order: int
     chapter_characters: int
+    language: str | None = None
 
 
 @dataclass
@@ -194,7 +198,9 @@ def _process_metadata(ebook):
 
     identifiers = ebook.get_metadata("DC", "identifier")
     identifiers = [identifier[0] for identifier in identifiers] if identifiers else []
-    return Metadata(title, authors, identifiers)
+    languages = ebook.get_metadata("DC", "language")
+    language = first_script_tag(value for value, _ in languages)
+    return Metadata(title, authors, identifiers, language)
 
 
 def extract_plain_text(soup: BeautifulSoup) -> str:
@@ -377,8 +383,13 @@ def generate_book(path, library_dir) -> Book:
             continue
 
         if item.get_type() == ebooklib.ITEM_DOCUMENT:
-            raw_content = item.get_content().decode("utf-8", errors="ignore")
+            # get_content() rebuilds html and body without their source languages.
+            raw_content = item.content.decode("utf-8", errors="ignore")
             soup = BeautifulSoup(raw_content, "html.parser")
+
+            for element in soup.select(r"[lang], [xml\:lang]"):
+                lang = element.get("lang", element.get("xml:lang"))
+                element["lang"] = chinese_tag(lang) or lang
 
             for img in soup.find_all(["img", "image"]):
                 src = img.get("src") or img.get("xlink:href") or img.get("href")
@@ -410,6 +421,9 @@ def generate_book(path, library_dir) -> Book:
             )
 
             body = soup.find("body")
+            chapter_language = first_script_tag(
+                node.get("lang") for node in (body, soup.html) if node
+            )
             if body:
                 html_fragment = "".join(str(child) for child in body.contents)
             else:
@@ -429,6 +443,7 @@ def generate_book(path, library_dir) -> Book:
                 text=chapter_text,
                 order=chapter_index,
                 chapter_characters=chapter_characters,
+                language=chapter_language,
             )
             spine_chapters.append(chapter)
 
