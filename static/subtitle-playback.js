@@ -16,7 +16,10 @@ window.createSubtitlePlayback = function (playback, video, isHoldingSpeed) {
   const nextCue = document.getElementById("playback-next-cue");
   if (autopause) autopause.checked = autopause.getAttribute("aria-pressed") === "true";
   if (loop) loop.checked = loop.getAttribute("aria-pressed") === "true";
-  playback.warmGapSpeed = gapMode?.value === "fast";
+  function updateGapWarming() {
+    playback.warmGapSpeed = cues.length > 0 && gapMode?.value === "fast";
+  }
+  updateGapWarming();
   let settingsSave = Promise.resolve();
 
   function navigationTargets() {
@@ -140,7 +143,7 @@ window.createSubtitlePlayback = function (playback, video, isHoldingSpeed) {
     restoreRate();
   });
   gapMode?.addEventListener("change", () => {
-    playback.warmGapSpeed = gapMode.value === "fast";
+    updateGapWarming();
     suppressedGap = null;
     restoreRate();
     saveSettings();
@@ -172,6 +175,7 @@ window.createSubtitlePlayback = function (playback, video, isHoldingSpeed) {
       navigationIndex = -1;
       loopIndex = -1;
       cues = value;
+      updateGapWarming();
       // Merge overlapping cues so a gap can never skip another cue's speech.
       intervals = [];
       for (const cue of [...cues].sort((a, b) => a.start - b.start)) {
@@ -191,7 +195,7 @@ window.createSubtitlePlayback = function (playback, video, isHoldingSpeed) {
         restartCue(pendingLoopIndex);
         return -1;
       }
-      if (gapMode?.value === "fast" && !isHoldingSpeed()) playback.prepareGapSpeed?.();
+      if (playback.warmGapSpeed && !isHoldingSpeed()) playback.prepareGapSpeed?.();
       if (playback.seekPending || playback.scrubbing) {
         previousTime = null;
         pinnedIndex = -1;

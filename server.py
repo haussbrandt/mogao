@@ -48,7 +48,7 @@ from core.dependencies import postprocessor, templates
 from core.known_words import load_local_vocabulary
 from core.known_words import router as known_words_router
 from core.middleware import AuthMiddleware, PlaybackGZipMiddleware
-from core.paths import get_book_path, get_book_progress_path, unique_temp_path
+from core.paths import TrackId, get_book_path, get_book_progress_path, unique_temp_path
 from core.status import build_status
 from integrations.anki import (
     call_anki_async,
@@ -424,7 +424,7 @@ async def retry_book_dictionary_job(request: Request, item_id: UUID):
 
 
 @app.post("/status/dictionaries/videos/{item_id}/retry")
-async def retry_video_dictionary_job(request: Request, item_id: UUID):
+async def retry_video_dictionary_job(request: Request, item_id: TrackId):
     if not settings.dictionary_generation.enabled:
         raise HTTPException(status_code=409, detail="Dictionary generation is disabled")
 

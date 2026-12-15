@@ -12,7 +12,12 @@ from uuid import UUID
 from books.library import load_book_cached
 from core.config import PROJECT_ROOT, settings
 from core.logging_config import get_recent_issues
-from core.paths import TEMP_DIRECTORY, get_book_dict_path, get_video_dict_path
+from core.paths import (
+    TEMP_DIRECTORY,
+    get_book_dict_path,
+    get_video_dict_path,
+    video_tracks,
+)
 from integrations.anki import (
     get_mogao_card_count,
     get_pending_postprocessing_card_count,
@@ -122,7 +127,7 @@ def _content_signature(
                 item_id,
                 metadata.st_mtime_ns,
                 metadata.st_size,
-                include_subtitles and (item_path / "subtitles.srt").is_file(),
+                include_subtitles and bool(video_tracks(item_id)),
             )
         )
     return tuple(sorted(signature))
@@ -255,14 +260,13 @@ def _dictionary_status(
     jobs.extend(
         _dictionary_job(
             "Video",
-            video_id,
-            title,
-            _dictionary_summary(
-                video_id, get_video_dict_path(video_id), load_video_dict
-            ),
+            key,
+            f"{title} ({script.title()})",
+            _dictionary_summary(key, get_video_dict_path(key), load_video_dict),
         )
         for video_id, title, has_subtitles in videos
         if has_subtitles
+        for script, key in video_tracks(video_id).items()
     )
 
     jobs = [job for job in jobs if job["status"] != "done"]

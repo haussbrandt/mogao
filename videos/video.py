@@ -10,15 +10,14 @@ import subprocess
 import tempfile
 import threading
 import uuid
-from contextlib import contextmanager
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from fractions import Fraction
 from pathlib import Path
 
 from core.paths import get_video_path, unique_temp_path
-
 
 logger = logging.getLogger(__name__)
 
@@ -105,6 +104,17 @@ class Video:
     character_count: int = 0
     cover_image: str | None = None
     source_identity: tuple[str, str] | None = None
+    traditional_character_count: int = 0
+    subtitle_language: str | None = None
+    traditional_subtitle_language: str | None = None
+
+    def set_subtitle_metadata(self, script, count, language=None):
+        if script == "traditional":
+            self.traditional_character_count = count
+            self.traditional_subtitle_language = language
+        else:
+            self.character_count = count
+            self.subtitle_language = language
 
 
 @contextmanager
@@ -481,7 +491,7 @@ def generate_video(
         processed_video = Video(
             metadata=metadata,
             processed_at=datetime.now().isoformat(),
-            cover_image=f"cover.jpg",
+            cover_image="cover.jpg",
             source_identity=source_identity,
         )
 

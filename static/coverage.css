@@ -166,6 +166,7 @@ html.coverage-scroll-locked body {
   gap: 8px;
   margin-bottom: 16px;
 }
+.coverage-tabs [aria-pressed="true"],
 .coverage-tabs [aria-selected="true"] {
   border-color: var(--accent-interactive);
   color: var(--accent-interactive);

@@ -1,10 +1,15 @@
 import tempfile
 import uuid
 from pathlib import Path
+from typing import Annotated, Literal
 from uuid import UUID
+
+from pydantic import AfterValidator
 
 from core.config import settings
 
+Script = Literal["simplified", "traditional"]
+SCRIPTS: tuple[Script, ...] = ("simplified", "traditional")
 
 TEMP_DIRECTORY = Path(tempfile.gettempdir()) / "mogao"
 
@@ -71,4 +76,48 @@ def get_video_settings_path() -> Path:
 
 
 def get_video_dict_path(video_id: str | UUID) -> Path:
-    return get_video_path(video_id, "subtitles_dict.json")
+    return get_video_path(
+        track_video_id(video_id), track_filename(video_id, "subtitles_dict.json")
+    )
+
+
+def track_id(video_id: str | UUID, script: Script) -> str:
+    """Identify a subtitle track independently of the shared video and progress."""
+    return _normalize_uuid(video_id) + (
+        "-traditional" if script == "traditional" else ""
+    )
+
+
+def track_video_id(item_id: str) -> str:
+    return _normalize_uuid(str(item_id).removesuffix("-traditional"))
+
+
+def track_script(item_id: str) -> Script:
+    return "traditional" if str(item_id).endswith("-traditional") else "simplified"
+
+
+def track_filename(item_id: str, filename: str) -> str:
+    if track_script(item_id) == "traditional":
+        return filename.replace(".", "-traditional.", 1)
+    return filename
+
+
+def subtitle_path(item_id: str) -> Path:
+    return get_video_path(
+        track_video_id(item_id), track_filename(item_id, "subtitles.srt")
+    )
+
+
+def video_tracks(video_id: str | UUID) -> dict[Script, str]:
+    return {
+        script: key
+        for script in SCRIPTS
+        if subtitle_path(key := track_id(video_id, script)).is_file()
+    }
+
+
+def validate_track_id(value: str) -> str:
+    return track_id(track_video_id(value), track_script(value))
+
+
+TrackId = Annotated[str, AfterValidator(validate_track_id)]

@@ -14,7 +14,7 @@
       rel="stylesheet"
       href="{{ url_for('static', path='shared.css') }}?v=20"
     />
-    <link rel="stylesheet" href="{{ url_for('static', path='video.css') }}?v=18" />
+    <link rel="stylesheet" href="{{ url_for('static', path='video.css') }}?v=19" />
     <!-- Favicons -->
     <link
       rel="apple-touch-icon"
@@ -49,7 +49,6 @@
         Library
       </a>
       <div id="subtitle-controls">
-        {% if has_subtitles %}
         <button id="subtitle-autopause" type="button" class="subtitle-action subtitle-automation"
           aria-pressed="{{ 'true' if autopause else 'false' }}" title="Pause after each subtitle cue and keep its text visible" disabled>Autopause: {{ 'On' if autopause else 'Off' }}</button>
         <div id="subtitle-gap-container">
@@ -63,15 +62,9 @@
         </div>
         <button id="subtitle-loop" type="button" class="subtitle-action subtitle-automation"
           aria-pressed="{{ 'true' if subtitle_loop else 'false' }}" title="Repeat the current subtitle cue" disabled>Loop: {{ 'On' if subtitle_loop else 'Off' }}</button>
-        <button
-          id="subtitle-mode-toggle"
-          class="subtitle-action"
-          type="button"
-          aria-pressed="{{ 'true' if transcript_mode else 'false' }}"
-          aria-controls="transcript-panel"
-        >
-          {{ 'Subtitles' if transcript_mode else 'Transcript' }}
-        </button>
+        <button id="subtitle-mode-toggle" type="button" class="subtitle-action"
+          aria-controls="transcript-panel" disabled>—</button>
+        <button id="subtitle-script-toggle" type="button" class="subtitle-action" disabled>—</button>
         <details id="subtitle-menu-container">
           <summary
             id="subtitle-menu-toggle"
@@ -84,22 +77,15 @@
             <button id="controls-layout-toggle" type="button"
               aria-pressed="{{ 'true' if controls_below else 'false' }}" aria-controls="player-container"
               title="{{ 'Overlay controls on the video for a larger picture' if controls_below else 'Place controls below the picture so they never cover the video' }}">Controls: {{ 'Below' if controls_below else 'Overlay' }}</button>
-            <button id="replace-subtitles" type="button">
-              Replace subtitles
-            </button>
-            <button id="remove-subtitles" type="button">
-              Remove subtitles
-            </button>
+            {% for script in scripts %}
+            <button type="button" data-upload="{{ script }}">{{ 'Replace' if script in tracks else 'Upload' }} {{ script | title }}</button>
+            {% endfor %}
+            {% for script in tracks %}
+            <button type="button" data-remove="{{ script }}">Remove {{ script | title }}</button>
+            {% endfor %}
           </div>
-          <input type="file" id="sub-input" accept=".srt" hidden />
         </details>
-        {% else %}
-        <span id="sub-upload-status"></span>
-        <label id="sub-upload-btn" class="subtitle-action">
-          Upload subtitles (.srt)
-          <input type="file" id="sub-input" accept=".srt" hidden />
-        </label>
-        {% endif %}
+        <input type="file" id="sub-input" accept=".srt" hidden />
       </div>
     </div>
     <div id="player-layout">
@@ -133,7 +119,6 @@
             <button id="playback-forward" type="button" aria-label="Forward 10 seconds" title="Forward 10 seconds" disabled>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 7h4v-4M21 7a10 10 0 1 0 1 10"/><text x="12" y="15" text-anchor="middle">10</text></svg>
             </button>
-            {% if has_subtitles %}
             <button id="playback-previous-cue" class="cue-navigation" type="button" aria-label="Previous subtitle cue" title="Previous subtitle cue" disabled>
               <svg class="cue-direction" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg>
               <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 10h2m4 0h6M6 14h6m4 0h2"/></svg>
@@ -142,7 +127,6 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 10h2m4 0h6M6 14h6m4 0h2"/></svg>
               <svg class="cue-direction" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
             </button>
-            {% endif %}
             <div class="playback-volume">
               <button id="playback-mute" type="button" aria-label="Mute" title="Mute" data-muted="false" disabled>
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4z"/><path class="volume-waves" d="M15 8a6 6 0 0 1 0 8M18 5a10 10 0 0 1 0 14"/><path class="volume-muted" d="m16 9 6 6m0-6-6 6"/></svg>
@@ -194,10 +178,10 @@
     window.MOGAO_CONFIG = {
       videoId: "{{ video_id }}",
       videoBasePath: "{{ video_base_path }}",
-      generatedDictionaryUrl: {{ (video_base_path ~ "/api/video-dict/" ~ video_id) | tojson }},
+      tracks: {{ tracks | tojson }},
+      activeScript: {{ active_script | tojson }},
       initialPlaybackTime: {{ initial_playback_time | tojson }},
       initialPlaybackRate: {{ initial_playback_rate | tojson }},
-      hasSubtitles: {{ has_subtitles | tojson }},
       ankiEnabled: {{ anki_enabled | tojson }},
       deckWords: {{ deck_words | tojson }},
       suspendedWords: {{ suspended_words | tojson }},
@@ -217,8 +201,8 @@
   {% endif %}
   {% include "radicals.html" %}
   <script src="{{ url_for('static', path='segmenter.js') }}?v=12"></script>
-  <script src="{{ url_for('static', path='dictionary.js') }}?v=37"></script>
+  <script src="{{ url_for('static', path='dictionary.js') }}?v=39"></script>
   <script src="{{ url_for('static', path='playback.js') }}?v=8"></script>
-  <script src="{{ url_for('static', path='subtitle-playback.js') }}?v=6"></script>
-  <script src="{{ url_for('static', path='video.js' )}}?v=22"></script>
+  <script src="{{ url_for('static', path='subtitle-playback.js') }}?v=7"></script>
+  <script src="{{ url_for('static', path='video.js' )}}?v=24"></script>
 </html>

@@ -43,6 +43,7 @@ def load_generated_word_definitions(known: set[str]) -> dict:
     for root, filename in (
         (settings.paths.library, "book_dict.json"),
         (settings.paths.video_library, "subtitles_dict.json"),
+        (settings.paths.video_library, "subtitles_dict-traditional.json"),
     ):
         if not root.is_dir():
             continue

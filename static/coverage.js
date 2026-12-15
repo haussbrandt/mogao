@@ -217,7 +217,9 @@ function initializeCoverage() {
 
   function updateButton(button, score) {
     const card = button.closest("[data-sort-card]");
-    card.dataset.coverage = score.status === "ready" ? score.coverage : "";
+    if (!card.dataset.sortTrack || card.dataset.sortTrack === button.dataset.coverageId) {
+      card.dataset.coverage = score.status === "ready" ? score.coverage : "";
+    }
     button.textContent =
       score.status === "ready"
         ? `${number(score.coverage)}% known`
@@ -228,6 +230,7 @@ function initializeCoverage() {
             no_subtitles: "No subtitles",
             empty: "No Chinese text",
           }[score.status] || "Coverage unavailable";
+    if (button.dataset.script) button.textContent += ` (${button.dataset.script[0]})`;
     button.title = "Vocabulary coverage";
     button.setAttribute("aria-label", `${button.textContent} · Open vocabulary coverage`);
   }
@@ -558,30 +561,53 @@ function initializeCoverage() {
     }
   }
 
+  const scripts = document.getElementById("coverage-scripts");
+
+  function selectTrack(button, dictionary) {
+    selectedButton = button;
+    itemDictionary = null;
+    dictionaryRequest++;
+    generatedDictionary = null;
+    dictionarySearch.value = "";
+    dictionaryEntries.replaceChildren();
+    data = null;
+    showAll = false;
+    wholeItem = false;
+    for (const tab of scripts?.children || []) {
+      tab.setAttribute("aria-pressed", String(tab.textContent === button.dataset.script));
+    }
+    selectTab(dictionary);
+    document.getElementById("coverage-panel").scrollTop = 0;
+    document.getElementById("custom-dictionary-panel").scrollTop = 0;
+    void loadDetail();
+    void loadItemDictionary().catch(() => {});
+  }
+
   for (const button of buttons) {
     const preload = () => void coverageData.load(button.dataset.coverageId).catch(() => {});
     button.addEventListener("pointerenter", preload);
     button.addEventListener("focus", preload);
     button.addEventListener("click", (event) => {
       event.stopPropagation();
-      selectedButton = button;
-      itemDictionary = null;
-      dictionaryRequest++;
-      generatedDictionary = null;
-      dictionarySearch.value = "";
-      dictionaryEntries.replaceChildren();
-      data = null;
-      selectTab(false);
-      document.getElementById("coverage-panel").scrollTop = 0;
-      document.getElementById("custom-dictionary-panel").scrollTop = 0;
-      showAll = false;
-      wholeItem = false;
-      document.getElementById("coverage-item-title").textContent =
-        button.dataset.coverageTitle;
+      if (scripts) {
+        scripts.replaceChildren();
+        const card = button.closest("[data-sort-card]");
+        for (const track of card.querySelectorAll("[data-coverage-id]")) {
+          const tab = document.createElement("button");
+          tab.type = "button";
+          tab.className = "coverage-scope-button";
+          tab.textContent = track.dataset.script;
+          tab.addEventListener("click", () => {
+            if (track !== selectedButton) selectTrack(track, dictionaryTab.tabIndex === 0);
+          });
+          scripts.append(tab);
+        }
+      }
+      document.getElementById("coverage-item-title").textContent = button.dataset.coverageTitle;
+      // Cached coverage renders synchronously and needs the visible chart width.
       dialog.showModal();
       lockLibraryScroll();
-      void loadDetail();
-      void loadItemDictionary().catch(() => {});
+      selectTrack(button, false);
     });
   }
   document
@@ -647,7 +673,7 @@ function initializeCoverage() {
     void loadDictionary().catch(() => {});
     coverageData.setRevisions(Object.fromEntries(buttons.map((button) => [
       button.dataset.coverageId,
-      { revision: button.closest("[data-sort-card]").dataset.coverageRevision },
+      { revision: button.dataset.coverageRevision ?? button.closest("[data-sort-card]").dataset.coverageRevision },
     ])));
     warmDetails();
     void loadLibrary();

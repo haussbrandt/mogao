@@ -360,48 +360,29 @@ function replaceGeneratedDictionaryWords(words) {
   mergeGeneratedDictionaryWords(words);
 }
 
-async function fetchAndMergeGeneratedDictionary(url) {
-  let data = null;
-  try {
-    const response = await fetch(url);
-    if (!response.ok) return null;
-    data = await response.json();
-  } catch (error) {
-    console.warn("[dictionary] generated dictionary fetch error:", error);
-    return null;
+// Each caller owns its entries. A video can be polling two scripts at once.
+async function loadGeneratedDictionary(url, applyWords) {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`Dictionary fetch failed: ${response.status}`);
+  const data = await response.json();
+  applyWords(data.words || {});
+  if (data.status === "processing") {
+    setTimeout(() => {
+      loadGeneratedDictionary(url, applyWords).catch(error =>
+        console.warn("[dictionary] generated dictionary refresh failed", error));
+    }, GENERATED_DICTIONARY_POLL_INTERVAL_MS);
   }
-
-  const added = mergeGeneratedDictionaryWords(data.words);
-  if (added > 0 && typeof window.reannotateWithNewDict === "function") {
-    window.reannotateWithNewDict(localDict);
-  }
-
-  return data;
 }
 
-async function loadGeneratedDictionary() {
-  const url = window.MOGAO_CONFIG?.generatedDictionaryUrl;
-  if (!url) return;
-
-  try {
-    await loadDictionary();
-  } catch {
-    return;
-  }
-
-  let data = await fetchAndMergeGeneratedDictionary(url);
-  if (data?.status !== "processing") return;
-
-  const pollId = setInterval(async () => {
-    data = await fetchAndMergeGeneratedDictionary(url);
-    if (data?.status !== "processing") clearInterval(pollId);
-  }, GENERATED_DICTIONARY_POLL_INTERVAL_MS);
-}
-
-// Readers initialize immediately; other views choose when to warm the dictionary.
 if (document.querySelector(".book-content") || window.MOGAO_CONFIG?.generatedDictionaryUrl) {
-  void loadDictionary().catch(() => {});
-  void loadGeneratedDictionary();
+  loadDictionary().then(() => {
+    const url = window.MOGAO_CONFIG?.generatedDictionaryUrl;
+    if (!url) return;
+    return loadGeneratedDictionary(url, words => {
+      const added = mergeGeneratedDictionaryWords(words);
+      if (added > 0) window.reannotateWithNewDict?.(localDict);
+    });
+  }).catch(error => console.warn("[dictionary] loading failed", error));
 }
 
 function formatDictionaryFrequency(frequency) {

@@ -16,6 +16,8 @@ from core.paths import (
     get_book_path,
     get_video_dict_path,
     get_video_path,
+    subtitle_path,
+    video_tracks,
 )
 from integrations import dictionary_generation as generation
 from integrations.llm_client import generate_json
@@ -172,7 +174,7 @@ async def _request(prompt, schema):
 
 
 def _read_subtitles(item_id):
-    with open(get_video_path(item_id, "subtitles.srt"), encoding="utf-8-sig") as file:
+    with open(subtitle_path(item_id), encoding="utf-8-sig") as file:
         return generation.subtitle_input(file.read())
 
 
@@ -434,7 +436,7 @@ def schedule_video_dictionary_retry(video_id: str) -> bool:
     if state.get("status") != "error":
         return False
 
-    subtitles_path = get_video_path(video_id, "subtitles.srt")
+    subtitles_path = subtitle_path(video_id)
     if not os.path.isfile(subtitles_path):
         raise FileNotFoundError(subtitles_path)
 
@@ -485,15 +487,12 @@ async def resume_interrupted_processing(*, include_videos: bool = True) -> None:
                 continue
             if not os.path.isdir(video_path):
                 continue
-            if not os.path.isfile(get_video_path(video_id, "subtitles.srt")):
-                continue
-            dict_path = get_video_dict_path(video_id)
-            try:
-                if not _needs_resume(dict_path):
-                    continue
-                logger.info(f"Resuming interrupted dictionary for video {video_id}")
-                schedule_video_dictionary_job(video_id, resume=True)
-            except Exception:
-                logger.exception(f"Could not resume dictionary for video {video_id}")
+            for key in video_tracks(video_id).values():
+                try:
+                    if _needs_resume(get_video_dict_path(key)):
+                        logger.info("Resuming interrupted dictionary for %s", key)
+                        schedule_video_dictionary_job(key, resume=True)
+                except Exception:
+                    logger.exception("Could not resume dictionary for %s", key)
     except FileNotFoundError:
         pass

@@ -1,5 +1,4 @@
 import asyncio
-import glob
 import hashlib
 import json
 import logging
@@ -26,6 +25,7 @@ from pydantic import AnyHttpUrl, BaseModel, field_validator
 from core.characters import count_chinese_characters, normalize_radicals
 from core.config import settings
 from core.coverage import (
+    DETAIL_FILENAME,
     VOCABULARY_STATS_FILENAME,
     refresh_coverage,
     remember_created_word,
@@ -36,10 +36,17 @@ from core.coverage import (
 from core.dependencies import postprocessor, templates
 from core.known_words import load_local_vocabulary
 from core.paths import (
+    SCRIPTS,
+    Script,
+    TrackId,
     get_video_dict_path,
     get_video_path,
     get_video_progress_path,
+    subtitle_path,
+    track_filename,
+    track_id,
     unique_temp_path,
+    video_tracks,
 )
 from integrations.anki import (
     call_anki_async,
@@ -485,10 +492,13 @@ def _stage_subtitles(source: BinaryIO, destination: Path) -> int:
     return count_chinese_characters(subtitles)
 
 
-async def _change_subtitles(video_id: UUID, source: BinaryIO | None = None) -> None:
+async def _change_subtitles(
+    video_id: UUID, script: Script, source: BinaryIO | None = None
+) -> None:
     """Prepare uploads off-loop, then commit without yielding to dictionary jobs."""
     output_dir = get_video_path(video_id)
-    subtitles_path = get_video_path(video_id, "subtitles.srt")
+    key = track_id(video_id, script)
+    subtitles_path = subtitle_path(key)
     metadata_path = get_video_path(video_id, "video.pkl")
     if not metadata_path.is_file():
         raise HTTPException(status_code=404, detail="Video not found")
@@ -507,7 +517,7 @@ async def _change_subtitles(video_id: UUID, source: BinaryIO | None = None) -> N
         # Do not await between here and cancellation; checkpoints use this loop.
         with metadata_path.open("rb") as metadata_file:
             video: Video = pickle.load(metadata_file)
-        video.character_count = character_count
+        video.set_subtitle_metadata(script, character_count)
         staged_metadata = staging_dir / "new.pkl"
         with staged_metadata.open("wb") as metadata_file:
             pickle.dump(video, metadata_file)
@@ -517,8 +527,9 @@ async def _change_subtitles(video_id: UUID, source: BinaryIO | None = None) -> N
             # Commit/rollback subtitles, their dictionary, and coverage together.
             for original in (
                 subtitles_path,
-                get_video_dict_path(video_id),
-                get_video_path(video_id, VOCABULARY_STATS_FILENAME),
+                get_video_dict_path(key),
+                output_dir / track_filename(key, VOCABULARY_STATS_FILENAME),
+                output_dir / track_filename(key, DETAIL_FILENAME),
             ):
                 backup = None
                 if original.exists():
@@ -544,7 +555,7 @@ async def _change_subtitles(video_id: UUID, source: BinaryIO | None = None) -> N
 
         # Publish coverage changes only after the subtitle transaction commits.
         vocabulary_changed()
-        cancel_video_dictionary_job(str(video_id))
+        cancel_video_dictionary_job(key)
         load_video_cached.cache_clear()
     except FileNotFoundError:
         if not metadata_path.is_file():
@@ -556,7 +567,9 @@ async def _change_subtitles(video_id: UUID, source: BinaryIO | None = None) -> N
 
 
 @router.post("/upload-subtitles/{video_id}")
-async def upload_subtitles(video_id: UUID, file: UploadFile = File(...)):
+async def upload_subtitles(
+    video_id: UUID, script: Script, file: UploadFile = File(...)
+):
     """Replace subtitles and restart their dictionary generation."""
     extension = os.path.splitext(file.filename or "")[1].lower()
     if extension not in ALLOWED_SUBTITLE_EXTENSIONS:
@@ -565,7 +578,7 @@ async def upload_subtitles(video_id: UUID, file: UploadFile = File(...)):
             detail=f"Only subtitle files are allowed: {ALLOWED_SUBTITLE_EXTENSIONS}",
         )
     try:
-        await _change_subtitles(video_id, file.file)
+        await _change_subtitles(video_id, script, file.file)
     except HTTPException:
         raise
     except Exception:
@@ -573,17 +586,17 @@ async def upload_subtitles(video_id: UUID, file: UploadFile = File(...)):
         raise HTTPException(status_code=500, detail="Failed to process subtitles")
 
     if settings.dictionary_generation.enabled:
-        schedule_video_dictionary_job(str(video_id))
+        schedule_video_dictionary_job(track_id(video_id, script))
     else:
-        asyncio.create_task(refresh_coverage("videos", str(video_id)))
+        asyncio.create_task(refresh_coverage("videos", track_id(video_id, script)))
 
     return {"status": "ok"}
 
 
 @router.post("/remove-subtitles/{video_id}")
-async def remove_subtitles(video_id: UUID):
+async def remove_subtitles(video_id: UUID, script: Script):
     try:
-        await _change_subtitles(video_id)
+        await _change_subtitles(video_id, script)
     except HTTPException:
         raise
     except Exception:
@@ -593,32 +606,95 @@ async def remove_subtitles(video_id: UUID):
     return {"status": "ok"}
 
 
-# TODO: refactor, move to correct file etc.
-def pick_best_subtitle(temp_filename: str | os.PathLike[str]) -> str | None:
-    base = os.path.splitext(temp_filename)[0]
-    candidates = glob.glob(f"{base}.*.srt")
+def _subtitle_script(tag: str) -> tuple[Script | None, int]:
+    parts = tag.lower().replace("_", "-").split("-")
+    for part in parts[1:]:
+        if part in ("hans", "hant"):
+            return ("simplified" if part == "hans" else "traditional"), 2
+    for part in parts[1:]:
+        if part in ("cn", "sg", "my"):
+            return "simplified", 1
+        if part in ("tw", "hk", "mo"):
+            return "traditional", 1
+    return None, 0
 
-    def chinese_char_ratio(path: str) -> float:
-        with open(path, encoding="utf-8") as f:
-            text = f.read()
-        text = re.sub(r"^\d+\s*$", "", text, flags=re.MULTILINE)
-        text = re.sub(r"\d{2}:\d{2}:\d{2},\d+ --> \d{2}:\d{2}:\d{2},\d+", "", text)
-        text = re.sub(r"<[^>]+>", "", text)
-        chars = "".join(text.split())
-        return count_chinese_characters(chars) / len(chars) if chars else 0.0
 
-    scored = [(path, chinese_char_ratio(path)) for path in candidates]
-    scored.sort(key=lambda x: x[1], reverse=True)
+def _subtitle_score(path: Path) -> float:
+    text = path.read_text(encoding="utf-8-sig")
+    cues = []
+    for block in re.split(r"\n\s*\n", text.strip()):
+        lines = block.splitlines()
+        if len(lines) < 3:
+            continue
+        times = lines[1].replace(".", ",").split(" --> ")
+        if (
+            len(times) != 2
+            or not all(re.fullmatch(r"\d{2}:\d{2}:\d{2},\d{3}", t) for t in times)
+            or times[0] >= times[1]
+        ):
+            continue
+        cues.extend(lines[2:])
+    chars = re.sub(r"<[^>]+>|\s+", "", "".join(cues))
+    return count_chinese_characters(chars) / len(chars) if chars else 0
 
-    for path, _ in scored[1:]:
-        os.remove(path)
 
-    if scored and scored[0][1] > 0.5:
-        return scored[0][0]
+def _as_srt(source: Path) -> Path:
+    """Convert one completed download in the import's temporary directory."""
+    if source.suffix == ".srt":
+        return source
+    destination = source.with_name(f".{uuid.uuid4()}.srt")
+    if source.suffix in {".ttml", ".dfxp", ".tt"}:
+        # Use the same XML converter as yt-dlp, isolated from the other tracks.
+        from yt_dlp.utils import dfxp2srt
 
-    if scored:
-        os.remove(scored[0][0])
-    return None
+        destination.write_text(dfxp2srt(source.read_bytes()), encoding="utf-8")
+    else:
+        run_media_command(
+            [
+                "ffmpeg",
+                "-nostdin",
+                "-loglevel",
+                "error",
+                "-protocol_whitelist",
+                "file",
+                "-i",
+                source,
+                "-map",
+                "0:s:0",
+                "-f",
+                "srt",
+                destination,
+            ],
+            timeout=30,
+        )
+    return destination
+
+
+def select_subtitles(temp_filename: Path) -> dict[Script, tuple[Path, str]]:
+    base = temp_filename.with_suffix("")
+    best = {}
+    for source in sorted(base.parent.glob(f"{base.name}.*.*")):
+        # yt-dlp can keep the output extension (subtitles.mp4.zh-Hans.srt)
+        # or replace it (subtitles.zh-Hans.srt), depending on the video format.
+        tag = source.stem.removeprefix(f"{temp_filename.name}.").removeprefix(
+            f"{base.name}."
+        )
+        # Interrupted downloads can leave .vtt.part and fragment sidecars.
+        if "." in tag or not source.is_file():
+            continue
+        script, priority = _subtitle_script(tag)
+        try:
+            path = _as_srt(source)
+            score = _subtitle_score(path)
+        except Exception:
+            logger.warning("Skipping unreadable subtitles %s", source, exc_info=True)
+            continue
+        if score > 0.5 and (script not in best or (priority, score) > best[script][:2]):
+            best[script] = (priority, score, path, tag)
+    # A generic tag is a fallback, never evidence of a second script.
+    if len(best) == 1 and None in best:
+        best["simplified"] = best.pop(None)
+    return {script: best[script][2:] for script in SCRIPTS if script in best}
 
 
 def _source_identity(info: dict, url: str) -> tuple[str, str]:
@@ -638,17 +714,6 @@ def _source_identity(info: dict, url: str) -> tuple[str, str]:
         source_id = "url:" + hashlib.sha256(source_url.encode()).hexdigest()
 
     return extractor, source_id
-
-
-def _remove_downloaded_subtitles(temp_filename: Path) -> None:
-    base = os.path.splitext(temp_filename)[0]
-    for path in glob.glob(f"{base}.*.srt*"):
-        try:
-            os.remove(path)
-        except FileNotFoundError:
-            pass
-        except OSError:
-            logger.warning("Could not remove temporary subtitle file %s", path)
 
 
 def download_subtitles(url: str, temp_filename: Path) -> None:
@@ -673,7 +738,7 @@ def download_subtitles(url: str, temp_filename: Path) -> None:
             "--sub-langs",
             "zh.*",
             "--sub-format",
-            "srt",
+            "srt/vtt/best",
             "-o",
             temp_filename,
             "--",
@@ -683,22 +748,24 @@ def download_subtitles(url: str, temp_filename: Path) -> None:
     )
 
 
-def install_downloaded_subtitles(output_dir: Path, subtitle_path: Path) -> None:
-    subtitles_path = output_dir / "subtitles.srt"
+def install_downloaded_subtitles(
+    output_dir: Path, source: Path, script: Script, tag: str
+) -> None:
+    subtitles_path = subtitle_path(track_id(output_dir.name, script))
     metadata_path = output_dir / "video.pkl"
     staged_subtitles = output_dir / f".subtitles-{uuid.uuid4()}.srt"
     staged_metadata = output_dir / f".video-{uuid.uuid4()}.pkl"
 
     try:
-        with subtitle_path.open(encoding="utf-8") as subtitle_file:
+        with source.open(encoding="utf-8") as subtitle_file:
             subtitles = subtitle_file.read()
         character_count = count_chinese_characters(subtitles)
 
         with metadata_path.open("rb") as metadata_file:
             video: Video = pickle.load(metadata_file)
-        video.character_count = character_count
+        video.set_subtitle_metadata(script, character_count, tag)
 
-        shutil.move(subtitle_path, staged_subtitles)
+        shutil.move(source, staged_subtitles)
         with staged_metadata.open("wb") as metadata_file:
             pickle.dump(video, metadata_file)
 
@@ -796,7 +863,7 @@ async def download_and_process(processing_id: UUID, metadata: DownloadMetadata):
         source_identity=metadata.source_identity,
     )
     try:
-        video_id, has_subtitles = await asyncio.to_thread(
+        video_id, tracks = await asyncio.to_thread(
             process_video_download, processing_id, metadata
         )
     except subprocess.TimeoutExpired as error:
@@ -834,15 +901,16 @@ async def download_and_process(processing_id: UUID, metadata: DownloadMetadata):
         video_id=video_id,
     )
 
-    if has_subtitles and settings.dictionary_generation.enabled:
-        schedule_video_dictionary_job(video_id)
-    elif has_subtitles:
-        await refresh_coverage("videos", video_id)
+    for key in tracks:
+        if settings.dictionary_generation.enabled:
+            schedule_video_dictionary_job(key)
+        else:
+            await refresh_coverage("videos", key)
 
 
 def process_video_download(
     processing_id: UUID, metadata: DownloadMetadata
-) -> tuple[str, bool]:
+) -> tuple[str, list[str]]:
     # Keep all downloader sidecars and partial files together for cleanup,
     # including when extraction, conversion, or subtitle processing fails.
     with tempfile.TemporaryDirectory(
@@ -857,7 +925,7 @@ def download_into_directory(
     temp_filename: Path,
     processing_id: UUID,
     metadata: DownloadMetadata,
-) -> tuple[str, bool]:
+) -> tuple[str, list[str]]:
     video_formats = (
         "(bestvideo[vcodec~='^(avc|h264)']/bestvideo[vcodec~='^(hev|hvc|h265)']/"
         f"bestvideo[vcodec~='^vp0?9']/bestvideo)[height<={MAX_DOWNLOAD_HEIGHT}]"
@@ -894,20 +962,14 @@ def download_into_directory(
         raise ValueError("The site did not provide a downloadable video")
 
     subtitle_filename = temp_filename.with_name("subtitles.mp4")
-    best_subtitle_path = None
     try:
         download_subtitles(metadata.resolved_url, subtitle_filename)
-        selected_subtitle = pick_best_subtitle(subtitle_filename)
-        if selected_subtitle is not None:
-            best_subtitle_path = Path(selected_subtitle)
     except Exception:
+        # A later download can fail after another track has completed.
         logger.warning(
-            "Video download will continue without subtitles because subtitle "
-            "retrieval failed for %s",
-            metadata.title,
-            exc_info=True,
+            "Subtitle retrieval failed for %s", metadata.title, exc_info=True
         )
-        _remove_downloaded_subtitles(subtitle_filename)
+    selected = select_subtitles(subtitle_filename)
 
     write_processing_status(
         processing_id,
@@ -921,23 +983,21 @@ def download_into_directory(
         original_title,
         source_identity=metadata.source_identity,
     )
-    has_subtitles = False
-    if best_subtitle_path is not None:
+    tracks = []
+    for script, (path, tag) in selected.items():
         try:
-            install_downloaded_subtitles(output_dir, best_subtitle_path)
+            install_downloaded_subtitles(output_dir, path, script, tag)
         except Exception:
             logger.warning(
-                "Video was imported without subtitles because subtitle installation "
-                "failed for %s",
+                "Failed to install %s subtitles for %s",
+                script,
                 metadata.title,
                 exc_info=True,
             )
-            (output_dir / "subtitles.srt").unlink(missing_ok=True)
-            _remove_downloaded_subtitles(subtitle_filename)
         else:
-            has_subtitles = True
+            tracks.append(track_id(output_dir.name, script))
     load_video_cached.cache_clear()
-    return output_dir.name, has_subtitles
+    return output_dir.name, tracks
 
 
 class DownloadRequest(BaseModel):
@@ -1007,7 +1067,8 @@ async def delete_video(video_id: UUID):
     if os.path.exists(video_path):
         try:
             # A partial deletion must not leave the dictionary job running.
-            cancel_video_dictionary_job(video_id_string)
+            for script in SCRIPTS:
+                cancel_video_dictionary_job(track_id(video_id_string, script))
             shutil.rmtree(video_path)
             remove_video_cache(video_id)
             load_video_cached.cache_clear()
@@ -1053,6 +1114,11 @@ async def redirect_to_latest_video():
     return RedirectResponse(url=f"{VIDEO_BASE_PATH}/", status_code=303)
 
 
+def selected_script(tracks, preferences):
+    preferred = preferences.get("subtitle_script")
+    return preferred if preferred in tracks else next(iter(tracks), None)
+
+
 @router.get("/watch/{video_id}", response_class=HTMLResponse)
 async def watch_video(request: Request, video_id: UUID):
     """The main video player interface."""
@@ -1061,9 +1127,8 @@ async def watch_video(request: Request, video_id: UUID):
     if not video:
         raise HTTPException(status_code=404, detail="video not found")
 
-    # TODO: refactor
-    subtitles_path = get_video_path(video_id, "subtitles.srt")
-    has_subtitles = os.path.exists(subtitles_path)
+    tracks = video_tracks(video_id)
+    has_subtitles = bool(tracks)
 
     progress = load_video_progress(video_id_string)
     seconds_since_start = progress.get("seconds_since_start", 0)
@@ -1092,6 +1157,9 @@ async def watch_video(request: Request, video_id: UUID):
             if preferences.get("gap_mode") in ("normal", "fast", "skip")
             else "normal",
             "has_subtitles": has_subtitles,
+            "scripts": SCRIPTS,
+            "tracks": tracks,
+            "active_script": selected_script(tracks, preferences),
             "transcript_mode": has_subtitles
             and preferences.get("subtitle_mode") == "transcript",
             "deck_words": list(deck_words),
@@ -1108,23 +1176,36 @@ async def watch_video(request: Request, video_id: UUID):
 
 
 @router.get("/{video_id}/subtitles")
-def get_subtitles(video_id: UUID):
-    subtitle_path = get_video_path(video_id, "subtitles.srt")
-
-    if os.path.exists(subtitle_path):
-        return FileResponse(subtitle_path, media_type="text/plain")
+def get_subtitles(video_id: TrackId):
+    path = subtitle_path(video_id)
+    if path.is_file():
+        return FileResponse(
+            path, media_type="text/plain", headers={"Cache-Control": "no-store"}
+        )
     else:
         raise HTTPException(status_code=404, detail="subtitles not found")
 
 
 @router.get("/api/video-dict/{video_id}", response_class=JSONResponse)
-async def get_video_dict_api(video_id: UUID):
+async def get_video_dict_api(video_id: TrackId):
     data = load_video_dict(str(video_id))
     return JSONResponse(data)
 
 
 class SaveVideoSortRequest(BaseModel):
     sort_order: str
+
+
+class SaveVideoSubtitleScriptRequest(BaseModel):
+    subtitle_script: Script
+
+
+@router.post("/api/save-subtitle-script")
+async def save_video_subtitle_script_api(data: SaveVideoSubtitleScriptRequest):
+    preferences = load_video_settings()
+    preferences["subtitle_script"] = data.subtitle_script
+    save_video_settings(preferences)
+    return {"status": "ok"}
 
 
 class SaveVideoSubtitleModeRequest(BaseModel):
@@ -1202,6 +1283,8 @@ async def save_video_sort_api(data: SaveVideoSortRequest):
 async def video_library_view(request: Request):
     """Lists all available videos."""
     videos = []
+    preferences = load_video_settings()
+    coverage = saved_library("videos") if settings.anki.enabled else {}
 
     if os.path.exists(settings.paths.video_library):
         for item in os.listdir(settings.paths.video_library):
@@ -1228,13 +1311,24 @@ async def video_library_view(request: Request):
                 )
                 duration = float(video.metadata.duration)
 
+                tracks = video_tracks(item)
+                script = selected_script(tracks, preferences)
+                sort_track = tracks.get(script, "")
                 videos.append(
                     {
                         "id": item,
                         "title": video.metadata.title,
                         "duration": duration,
                         "duration_display": format_video_duration(duration),
-                        "character_count": getattr(video, "character_count", 0),
+                        "tracks": tracks,
+                        "character_count": video.traditional_character_count
+                        if script == "traditional"
+                        else video.character_count,
+                        "sort_track": sort_track,
+                        "scores": {
+                            key: coverage.get(key, {}) for key in tracks.values()
+                        },
+                        "coverage": coverage.get(sort_track, {}).get("coverage"),
                         "tagged_cards_count": len(tagged_card_ids),
                         "cover_url": (f"{VIDEO_BASE_PATH}/{item}/{video.cover_image}"),
                         "processed_at": video.processed_at,
@@ -1242,13 +1336,6 @@ async def video_library_view(request: Request):
                     }
                 )
 
-    coverage = saved_library("videos") if settings.anki.enabled else {}
-    for item in videos:
-        score = coverage.get(item["id"], {})
-        item["coverage"] = score.get("coverage")
-        item["coverage_revision"] = score.get("revision", "")
-
-    preferences = load_video_settings()
     current_sort = preferences.get("sort_order", "title")
     if not settings.anki.enabled and current_sort in {"coverage", "coverage_rev"}:
         current_sort = "title"

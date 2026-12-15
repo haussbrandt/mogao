@@ -32,7 +32,15 @@ from fastapi.responses import JSONResponse, Response
 from core import known_words
 from core.characters import CHINESE_RE, normalize_radicals, normalize_word_keys
 from core.config import settings
-from core.paths import get_book_path, get_video_path
+from core.paths import (
+    TrackId,
+    get_book_path,
+    get_video_dict_path,
+    subtitle_path,
+    track_filename,
+    validate_track_id,
+    video_tracks,
+)
 from integrations import anki
 
 logger = logging.getLogger(__name__)
@@ -276,12 +284,11 @@ def score_vocabulary_stats(vocabulary_stats: dict, known: set[str]) -> dict:
 def item_paths(kind: str, item_id: str):
     if kind not in {"books", "videos"}:
         raise ValueError("Unknown coverage kind")
-    folder = get_book_path(item_id) if kind == "books" else get_video_path(item_id)
-    source = folder / ("book.pkl" if kind == "books" else "subtitles.srt")
-    generated = folder / (
-        "book_dict.json" if kind == "books" else "subtitles_dict.json"
-    )
-    return folder, source, generated
+    if kind == "books":
+        folder = get_book_path(item_id)
+        return folder, folder / "book.pkl", folder / "book_dict.json"
+    source = subtitle_path(item_id)
+    return source.parent, source, get_video_dict_path(item_id)
 
 
 def file_signature(path: Path):
@@ -308,11 +315,9 @@ def _input_signature(source: Path, generated: Path) -> list:
     ]
 
 
-def _read_cached_vocabulary_stats(folder: Path, signature: list) -> dict | None:
+def _read_cached_vocabulary_stats(path: Path, signature: list) -> dict | None:
     try:
-        vocabulary_stats = json.loads(
-            (folder / VOCABULARY_STATS_FILENAME).read_text(encoding="utf-8")
-        )
+        vocabulary_stats = json.loads(path.read_text(encoding="utf-8"))
         if vocabulary_stats.get("signature") == signature and all(
             key in vocabulary_stats
             for key in ("counts", "windows", "markers", "oov", "total", "window_size")
@@ -323,13 +328,13 @@ def _read_cached_vocabulary_stats(folder: Path, signature: list) -> dict | None:
     return None
 
 
-def _vocabulary_stats_lock_for(folder: Path):
+def _vocabulary_stats_lock_for(destination: Path):
     # Weak references retire locks once no builder or waiter uses them.
     with _vocabulary_stats_locks_lock:
-        lock = _vocabulary_stats_locks.get(folder)
+        lock = _vocabulary_stats_locks.get(destination)
         if lock is None:
             lock = threading.Lock()
-            _vocabulary_stats_locks[folder] = lock
+            _vocabulary_stats_locks[destination] = lock
         return lock
 
 
@@ -338,14 +343,15 @@ def ensure_vocabulary_stats(
 ) -> tuple[dict | None, str]:
     """Read cached vocabulary statistics or build them under the item's lock."""
     folder, source, generated = item_paths(kind, item_id)
+    destination = folder / track_filename(item_id, VOCABULARY_STATS_FILENAME)
     signature = _input_signature(source, generated)
     if signature[3] is not None:
-        vocabulary_stats = _read_cached_vocabulary_stats(folder, signature)
+        vocabulary_stats = _read_cached_vocabulary_stats(destination, signature)
         if vocabulary_stats is not None:
             return vocabulary_stats, "ready"
     if not build:
         return _build_or_load_vocabulary_stats(kind, item_id, build=False)
-    with _vocabulary_stats_lock_for(folder):
+    with _vocabulary_stats_lock_for(destination):
         # Recheck after acquiring the lock: another caller may have built it.
         return _build_or_load_vocabulary_stats(kind, item_id)
 
@@ -355,6 +361,7 @@ def _build_or_load_vocabulary_stats(
 ) -> tuple[dict | None, str]:
     """Inspect inputs; building requires the item's lock and stable inputs."""
     folder, source, generated = item_paths(kind, item_id)
+    destination = folder / track_filename(item_id, VOCABULARY_STATS_FILENAME)
 
     before = _input_signature(source, generated)
     if before[3] is None:
@@ -368,12 +375,11 @@ def _build_or_load_vocabulary_stats(
     if settings.dictionary_generation.enabled and state.get("status") != "done":
         status = "dictionary_error" if state.get("status") == "error" else "pending"
         return None, status
-    vocabulary_stats = _read_cached_vocabulary_stats(folder, before)
+    vocabulary_stats = _read_cached_vocabulary_stats(destination, before)
     if vocabulary_stats is not None:
         return vocabulary_stats, "ready"
     if not build:
         return None, "analysing"
-    destination = folder / VOCABULARY_STATS_FILENAME
     dictionary = dict(load_base_dictionary(tuple(before[4])))
     # Match dictionary.js: generated entries do not replace base entries.
     for word in state.get("words", {}):
@@ -417,7 +423,7 @@ def _analysis_status(kind, item_id):
     return ensure_vocabulary_stats(kind, item_id, build=False)[1]
 
 
-def _stale_items():
+def _library_items():
     roots = [("books", settings.paths.library, "book.pkl")]
     if settings.video.enabled:
         roots.append(("videos", settings.paths.video_library, "video.pkl"))
@@ -431,13 +437,20 @@ def _stale_items():
                 continue
             if not (folder / metadata).is_file():
                 continue
-            try:
-                if _analysis_status(kind, item_id) == "analysing":
-                    yield kind, item_id
-            except Exception:
-                logger.exception(
-                    "Could not inspect vocabulary for %s %s", kind, item_id
-                )
+            if kind == "books":
+                yield kind, item_id, folder
+            else:
+                for key in video_tracks(item_id).values():
+                    yield kind, key, folder
+
+
+def _stale_items():
+    for kind, item_id, _ in _library_items():
+        try:
+            if _analysis_status(kind, item_id) == "analysing":
+                yield kind, item_id
+        except Exception:
+            logger.exception("Could not inspect vocabulary for %s %s", kind, item_id)
 
 
 class CoverageJobs:
@@ -449,7 +462,7 @@ class CoverageJobs:
         self.process = None
 
     def enqueue(self, kind, item_id):
-        key = (kind, str(UUID(str(item_id))))
+        key = (kind, validate_track_id(str(item_id)))
         if key == self.running:
             # A dictionary completion may race with the worker's final check.
             self.requested_again = True
@@ -563,7 +576,11 @@ def saved_detail(kind, item_id, revision):
     with _lock:
         entry = _load()["items"].get(f"{kind}/{item_id}")
         try:
-            payload = (folder / DETAIL_FILENAME).read_bytes() if entry else None
+            payload = (
+                (folder / track_filename(item_id, DETAIL_FILENAME)).read_bytes()
+                if entry
+                else None
+            )
         except FileNotFoundError:
             payload = None
         if payload is None:
@@ -665,78 +682,63 @@ def update_results() -> list[tuple[str, str]]:
         previous = dict(state["items"])
     entries = {}
     missing_analysis = []
-    roots = [("books", settings.paths.library, "book.pkl")]
-    if settings.video.enabled:
-        roots.append(("videos", settings.paths.video_library, "video.pkl"))
-    for kind, root, metadata in roots:
-        if not root.is_dir():
-            continue
-        for folder in root.iterdir():
-            try:
-                item_id = str(UUID(folder.name))
-            except ValueError:
+    for kind, item_id, folder in _library_items():
+        key = f"{kind}/{item_id}"
+        old = previous.get(key, {})
+        try:
+            _, source, generated = item_paths(kind, item_id)
+            signature = _input_signature(source, generated)
+            relevant = sorted(known.intersection(old.get("dependencies", [])))
+            if (
+                old.get("signature") == signature
+                and old.get("known") == relevant
+                and (folder / track_filename(item_id, DETAIL_FILENAME)).is_file()
+            ):
+                entries[key] = old
                 continue
-            if not (folder / metadata).is_file():
-                continue
-            key = f"{kind}/{item_id}"
-            old = previous.get(key, {})
-            try:
-                _, source, generated = item_paths(kind, item_id)
-                signature = _input_signature(source, generated)
-                relevant = sorted(known.intersection(old.get("dependencies", [])))
-                if (
-                    old.get("signature") == signature
-                    and old.get("known") == relevant
-                    and (folder / DETAIL_FILENAME).is_file()
-                ):
-                    entries[key] = old
-                    continue
-                stats, status = ensure_vocabulary_stats(kind, item_id, build=False)
-                if status == "analysing":
-                    missing_analysis.append((kind, item_id))
-                detail = (
-                    score_vocabulary_stats(stats, known)
-                    if stats
-                    else {"status": status}
-                )
-                revision = str(uuid4())
-                detail["revision"] = revision
-                dependencies = _dependencies(stats) if stats else []
-                summary = {
-                    k: v
-                    for k, v in detail.items()
-                    if k
-                    not in {"vocabulary", "words", "windows", "markers", "window_size"}
-                }
-                entry = {
-                    "summary": summary,
-                    "dependencies": dependencies,
-                    "known": sorted(known.intersection(dependencies)),
-                    # Pending analysis must be revisited when its worker finishes.
-                    "signature": signature if stats else None,
-                }
-                if _input_signature(source, generated) != signature:
-                    vocabulary_changed()
-                    if old:
-                        entries[key] = old
-                    continue
-                payload = gzip.compress(
-                    json.dumps(
-                        detail,
-                        ensure_ascii=False,
-                        separators=(",", ":"),
-                    ).encode(),
-                    compresslevel=6,
-                    mtime=0,
-                )
-                with _lock:
-                    _write(folder / DETAIL_FILENAME, payload)
-                    state["items"][key] = entry
-                entries[key] = entry
-            except Exception:
-                logger.exception("Could not update saved coverage for %s", key)
+            stats, status = ensure_vocabulary_stats(kind, item_id, build=False)
+            if status == "analysing":
+                missing_analysis.append((kind, item_id))
+            detail = (
+                score_vocabulary_stats(stats, known) if stats else {"status": status}
+            )
+            revision = str(uuid4())
+            detail["revision"] = revision
+            dependencies = _dependencies(stats) if stats else []
+            summary = {
+                k: v
+                for k, v in detail.items()
+                if k not in {"vocabulary", "words", "windows", "markers", "window_size"}
+            }
+            entry = {
+                "summary": summary,
+                "dependencies": dependencies,
+                "known": sorted(known.intersection(dependencies)),
+                # Pending analysis must be revisited when its worker finishes.
+                "signature": signature if stats else None,
+            }
+            if _input_signature(source, generated) != signature:
+                vocabulary_changed()
                 if old:
-                    entries[key] = {**old, "signature": None}
+                    entries[key] = old
+                continue
+            payload = gzip.compress(
+                json.dumps(
+                    detail,
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ).encode(),
+                compresslevel=6,
+                mtime=0,
+            )
+            with _lock:
+                _write(folder / track_filename(item_id, DETAIL_FILENAME), payload)
+                state["items"][key] = entry
+            entries[key] = entry
+        except Exception:
+            logger.exception("Could not update saved coverage for %s", key)
+            if old:
+                entries[key] = {**old, "signature": None}
     with _lock:
         state["items"] = entries
         _state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -839,10 +841,12 @@ def library_coverage(kind: Kind):
 
 @router.get("/{kind}/{item_id}")
 def item_coverage(
-    kind: Kind, item_id: UUID, request: Request, revision: UUID | None = None
+    kind: Kind, item_id: TrackId, request: Request, revision: UUID | None = None
 ):
 
     _check_enabled(kind)
+    if kind == "books" and item_id.endswith("-traditional"):
+        raise HTTPException(404, "Item not found")
     folder, _, _ = item_paths(kind, str(item_id))
     if not folder.is_dir():
         raise HTTPException(404, "Item not found")
