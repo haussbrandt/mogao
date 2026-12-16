@@ -6,6 +6,7 @@ import pickle
 import posixpath
 import shutil
 import uuid
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path, PurePosixPath
@@ -18,7 +19,12 @@ from ebooklib import epub
 
 from core.characters import count_chinese_characters
 from core.config import settings
-from core.language import chinese_tag, first_script_tag
+from core.language import (
+    chinese_tag,
+    display_language,
+    first_script_tag,
+    title_language,
+)
 
 UNSAFE_LINK_SCHEMES = {"data", "javascript", "vbscript"}
 
@@ -142,6 +148,8 @@ class Metadata:
     authors: list[str]
     identifiers: list[str]
     language: str | None = None
+    display_language: str = "zh"
+    title_language: str | None = None
 
     def generate_key(self) -> uuid.UUID:
         # Keep IDs stable when unrelated metadata fields are added.
@@ -186,6 +194,20 @@ class Book:
     processed_at: str
     character_count: int = 0
     cover_image: str | None = None
+
+    def detect_languages(self) -> None:
+        counts = Counter()
+        for chapter in self.spine:
+            chapter_counts = Counter(chapter.text)
+            counts.update(chapter_counts)
+            # Some EPUBs repeat the same incorrect language tag on every chapter.
+            if chapter.language:
+                chapter.language = display_language(chapter_counts, chapter.language)
+        metadata = self.metadata
+        metadata.display_language = display_language(counts, metadata.language or "zh")
+        metadata.title_language = title_language(
+            metadata.title, metadata.display_language
+        )
 
 
 def _process_metadata(ebook):
@@ -457,6 +479,7 @@ def generate_book(path, library_dir) -> Book:
         cover_image=cover_image_filename,
     )
 
+    processed_book.detect_languages()
     p_path = os.path.join(output_dir, "book.pkl")
     with open(p_path, "wb") as f:
         pickle.dump(processed_book, f)

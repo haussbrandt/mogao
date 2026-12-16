@@ -26,8 +26,6 @@ from pydantic import BaseModel
 
 from books.book import generate_book
 from books.library import (
-    book_languages,
-    chapter_language,
     load_book_cached,
     load_progress,
     load_settings,
@@ -299,15 +297,13 @@ async def library_view(request: Request):
                     else None
                 )
 
-                language, title_language = await asyncio.to_thread(
-                    book_languages, item, book.processed_at
-                )
+                language = book.metadata.display_language
                 books.append(
                     {
                         "id": item,
                         "title": book.metadata.title,
                         "language": language,
-                        "title_language": title_language,
+                        "title_language": book.metadata.title_language,
                         "authors": [
                             (name, language if CHINESE_RE.search(name) else None)
                             for name in book.metadata.authors
@@ -556,9 +552,7 @@ async def read_chapter(request: Request, book_id: UUID, chapter_index: int):
         initial_scroll_percentage = progress.get("scroll_percentage", 0.0)
 
     current_chapter = book.spine[chapter_index]
-    language, title_language = await asyncio.to_thread(
-        book_languages, book_id_string, book.processed_at
-    )
+    language = book.metadata.display_language
     prev_idx = chapter_index - 1 if chapter_index > 0 else None
     next_idx = chapter_index + 1 if chapter_index < len(book.spine) - 1 else None
     deck_words = set()
@@ -575,9 +569,9 @@ async def read_chapter(request: Request, book_id: UUID, chapter_index: int):
             "request": request,
             "book": book,
             "current_chapter": current_chapter,
-            "chapter_language": chapter_language(current_chapter, language),
+            "chapter_language": current_chapter.language or language,
             "language": language,
-            "title_language": title_language,
+            "title_language": book.metadata.title_language,
             "chapter_index": chapter_index,
             "book_id": book_id_string,
             "prev_idx": prev_idx,
