@@ -343,6 +343,10 @@ def _compound_spans(word, dictionary, syllables=None):
             if syllables is not None:
                 reading = "".join(syllables[start:end]).lower()
                 senses = [e for e in senses if e["p"].lower() == reading]
+                if senses and not _syllables_align(
+                    part, syllables[start:end], dictionary
+                ):
+                    continue
             if senses:
                 used.update(range(start, end))
                 yield start, end, senses
@@ -431,6 +435,52 @@ def _readings(dictionary, word):
     return {s["p"].lower() for s in dictionary.get(word, {}).get("e", [])}
 
 
+def _without_tone(syllable):
+    # Strip only the four tone marks, retaining the diaeresis in ü.
+    return re.sub(
+        r"[\u0304\u0301\u030c\u0300]",
+        "",
+        unicodedata.normalize("NFD", syllable.lower()),
+    )
+
+
+def _syllables_align(word, syllables, dictionary):
+    # 方案 can be joined as fāngàn from either fāng + àn or fān + gàn.
+    for char, syllable in zip(word, syllables, strict=True):
+        readings = _readings(dictionary, char)
+        if readings and _without_tone(syllable) not in map(_without_tone, readings):
+            return False
+    return True
+
+
+def _pronunciation_warnings(word, syllables, dictionary):
+    def hint(text, readings):
+        return f"The dictionary lists {', '.join(sorted(readings))} for {text}."
+
+    # A compound can explain a neutral tone, but its boundaries are uncertain.
+    # For example, 谷子 (millet) can occur by coincidence in 鬼谷子.
+    covered = set()
+    for start, end, _ in _compound_spans(word, dictionary):
+        part = word[start:end]
+        readings = _readings(dictionary, part)
+        part_syllables = syllables[start:end]
+        if "".join(part_syllables).lower() not in readings:
+            yield hint(part, readings)
+            if part == word:
+                return
+        elif (part == word or len(readings) == 1) and _syllables_align(
+            part, part_syllables, dictionary
+        ):
+            covered.update(range(start, end))
+        # With multiple readings, keep character warnings (e.g. 西 in 东西两侧).
+
+    for i, (char, syllable) in enumerate(zip(word, syllables, strict=True)):
+        if i not in covered:
+            readings = _readings(dictionary, char)
+            if readings and syllable.lower() not in readings:
+                yield hint(char, readings)
+
+
 def usable_reading(word, syllables):
     if not CHINESE_RE.search(word):
         return True
@@ -503,17 +553,7 @@ def issues(word, entry, dictionary):
     if not aligned:
         errors["pinyin"] = "Check syllable count, alignment and punctuation"
     elif syllables:
-        warnings = []
-        # A suffix can be an unrelated word, e.g. 谷子 (millet) in 鬼谷子.
-        readings = list(zip(word, syllables, strict=True))
-        if len(word) > 1:
-            readings.append((word, "".join(syllables)))
-        for text, reading in readings:
-            valid = _readings(dictionary, text)
-            if valid and reading.lower() not in valid:
-                warnings.append(
-                    f"The dictionary lists {', '.join(sorted(valid))} for {text}."
-                )
+        warnings = list(_pronunciation_warnings(word, syllables, dictionary))
         if warnings:
             errors["pinyin"] = warnings
     if not usable_pair(word, entry):
@@ -558,20 +598,20 @@ def apply_correction(word, original, replacement, dictionary):
             continue
         keys = ("traditional", "simplified") if field == "spelling" else (field,)
         trial = {**result, **{k: replacement.get(k, "") for k in keys}}
-        # A usable repair can still disagree with dictionary hints. Keep the
-        # warning at publication, but don't trade one usable guess for another.
-        if (
-            field not in issues(word, trial, dictionary)
-            or (
-                field == "pinyin"
-                and not usable_reading(word, original["pinyin"])
-                and usable_reading(word, trial["pinyin"])
-            )
-            or (
-                field == "spelling"
-                and not usable_pair(word, original)
-                and usable_pair(word, trial)
-            )
+        if field == "pinyin" and CHINESE_RE.search(word):
+            # Only a whole-word reading can override usable pinyin.
+            if usable_reading(word, trial["pinyin"]) and (
+                not usable_reading(word, original["pinyin"])
+                or (
+                    "".join(trial["pinyin"]).lower() in _readings(dictionary, word)
+                    and _syllables_align(word, trial["pinyin"], dictionary)
+                )
+            ):
+                result = trial
+        elif field not in issues(word, trial, dictionary) or (
+            field == "spelling"
+            and not usable_pair(word, original)
+            and usable_pair(word, trial)
         ):
             result = trial
     return result
