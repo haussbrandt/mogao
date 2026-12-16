@@ -90,7 +90,7 @@ window.addToAnkiFromVideo = function (btn, id) {
       language: btn.dataset.language,
       replace_suspended: replaceSuspended,
       pinyin: pinyin,
-      sentence: subs.text,
+      sentence: normalizeSentenceWhitespace(subs.text),
       definitions: definitionsHTML,
       start: subs.start,
       end: subs.end,

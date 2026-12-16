@@ -147,6 +147,10 @@ function getSentenceSuffix(startNode, startOffset) {
   return { text, node, offset };
 }
 
+function normalizeSentenceWhitespace(text) {
+  return text.replace(/\s+/g, " ").trim();
+}
+
 function getSentence(startNode, startOffset) {
 	if (!isReadingTextNode(startNode)) return "";
 
@@ -242,10 +246,7 @@ function getSentence(startNode, startOffset) {
 	  }
 	}
 
-	return (leftText + rightText)
-	  .replace(/[\r\n\t]+/g, "")
-	  .replace(/\s+/g, " ")
-	  .trim();
+	return normalizeSentenceWhitespace(leftText + rightText);
 	}
 
 	function highlightRange(startNode, startOffset, length) {

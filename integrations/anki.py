@@ -3,10 +3,12 @@ import base64
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from functools import lru_cache
 from html import escape, unescape
 
@@ -97,18 +99,37 @@ u {
 """
 
 
-def underline_word(sentence: str, word: str) -> str:
+# ECMAScript \s in performLookup includes FEFF and excludes Python-only controls.
+_LOOKUP_SPACE = r"[\t-\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]"
+
+
+def find_word_spans(sentence: str, word: str) -> Iterator[tuple[int, int]]:
+    """Match lookup's literal, collapsed and compact forms in source coordinates."""
     if not word:
-        return escape(sentence, quote=False)
-    # Each radical maps to one code point. Slice the original for the card.
-    normalized = normalize_radicals(sentence)
+        return
     word = normalize_radicals(word)
+    parts = re.split(_LOOKUP_SPACE + "+", word)
+    if len(parts) == 1:
+        # A compact headword can omit formatting spaces anywhere inside it.
+        pattern = (_LOOKUP_SPACE + "*").join(map(re.escape, word))
+    elif all(parts):
+        # A space in the headword still requires a gap in the source.
+        pattern = (_LOOKUP_SPACE + "+").join(map(re.escape, parts))
+    else:
+        pattern = re.escape(word)
+
+    # Radical normalization is one-to-one, so offsets apply to the original.
+    for match in re.finditer(pattern, normalize_radicals(sentence)):
+        yield match.span()
+
+
+def underline_word(sentence: str, word: str) -> str:
     parts = []
     start = 0
-    while (index := normalized.find(word, start)) != -1:
+    for index, end in find_word_spans(sentence, word):
         parts.append(escape(sentence[start:index], quote=False))
-        start = index + len(word)
-        parts.append(f"<u>{escape(sentence[index:start], quote=False)}</u>")
+        parts.append(f"<u>{escape(sentence[index:end], quote=False)}</u>")
+        start = end
     parts.append(escape(sentence[start:], quote=False))
     return "".join(parts)
 
@@ -395,15 +416,15 @@ class Postprocessor:
                 audio64 = response.audio_base_64
 
                 sentence = "".join(response.alignment.characters)
-                start_index = normalize_radicals(sentence).index(
-                    normalize_radicals(source_word)
-                )
-                end_index = start_index + len(source_word) - 1
+                span = next(find_word_spans(sentence, source_word), None)
+                if span is None:
+                    raise ValueError("Headword missing from speech alignment")
+                start_index, end = span
 
                 start_sec = response.alignment.character_start_times_seconds[
                     start_index
                 ]
-                end_sec = response.alignment.character_end_times_seconds[end_index]
+                end_sec = response.alignment.character_end_times_seconds[end - 1]
 
                 sentence_audio_path = named_temp_path(f"{note_id}.mp3")
                 word_audio_path = named_temp_path(f"{source_word}.mp3")
