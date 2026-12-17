@@ -453,15 +453,14 @@ let activeTrack = null;
 
 async function preloadTrack(script) {
   const key = tracks[script];
-  const track = {};
-  const [response] = await Promise.all([
-    fetch(`${videoBasePath}/${key}/subtitles`),
-    loadGeneratedDictionary(`${videoBasePath}/api/video-dict/${key}`, words => {
-      track.words = words;
-      // A background refresh must never change the other script's lookup.
-      if (track === activeTrack) replaceGeneratedDictionaryWords(words);
-    }),
-  ]);
+  const track = { words: {} };
+  loadGeneratedDictionary(`${videoBasePath}/api/video-dict/${key}`, words => {
+    track.words = words;
+    // A late response or refresh must never change the other script's lookup.
+    if (track === activeTrack) replaceGeneratedDictionaryWords(words);
+  }).catch(error => console.warn(`Could not load ${script} dictionary`, error));
+
+  const response = await fetch(`${videoBasePath}/${key}/subtitles`);
   if (!response.ok) throw new Error(`Subtitle fetch failed: ${response.status}`);
   track.cues = parseSRT(await response.text());
   return track;
