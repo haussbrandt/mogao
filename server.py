@@ -32,6 +32,7 @@ from books.library import (
     save_progress,
     save_settings,
 )
+from core.characters import CHINESE_RE, normalize_radicals
 from core.config import settings
 from core.coverage import (
     manage_coverage_jobs,
@@ -47,21 +48,22 @@ from core.dependencies import postprocessor, templates
 from core.known_words import load_local_vocabulary
 from core.known_words import router as known_words_router
 from core.middleware import AuthMiddleware, PlaybackGZipMiddleware
-from core.paths import get_book_path, get_book_progress_path, unique_temp_path
+from core.paths import TrackId, get_book_path, get_book_progress_path, unique_temp_path
 from core.status import build_status
 from integrations.anki import (
+    anki_sentence,
     call_anki_async,
     delete_suspended_anki_word,
     ensure_anki_available,
     get_anki_word_sets,
     get_suspended_anki_words,
-    underline_word,
     validate_anki_configuration,
 )
 from integrations.llm_processor import (
+    cancel_book_dictionary_job,
     load_book_dict,
-    process_book_background,
     resume_interrupted_processing,
+    schedule_book_dictionary_job,
     schedule_book_dictionary_retry,
     schedule_video_dictionary_retry,
 )
@@ -148,6 +150,11 @@ def validate_runtime_requirements() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     validate_runtime_requirements()
+    if not settings.server.secure_cookies:
+        logger.warning(
+            "server.secure_cookies is false. Browsers can send session cookies "
+            "over unencrypted HTTP. Use this only on a trusted local network."
+        )
     if settings.postprocessing.audio.enabled:
         postprocessor.initialize_clients()
     if settings.postprocessing.text.enabled or settings.postprocessing.audio.enabled:
@@ -216,6 +223,7 @@ class NewCardRequest(BaseModel):
     pinyin: str
     sentence: str
     definitions: str
+    language: str | None = None
     replace_suspended: bool = False
 
 
@@ -224,6 +232,7 @@ async def create_new_anki_card(data: NewCardRequest):
     if not settings.anki.enabled:
         raise HTTPException(status_code=503, detail="Anki integration is disabled")
 
+    word = normalize_radicals(data.word)
     tags = [settings.anki.tags.app, f"{settings.anki.tags.app}-{data.book_id}"]
     if settings.postprocessing.text.enabled:
         tags.append(settings.anki.tags.needs_processing)
@@ -234,17 +243,19 @@ async def create_new_anki_card(data: NewCardRequest):
         "deckName": settings.anki.deck,
         "modelName": settings.anki.model,
         "fields": {
-            settings.anki.fields.word: data.word,
+            settings.anki.fields.word: word,
             settings.anki.fields.pinyin: data.pinyin,
-            settings.anki.fields.sentence: underline_word(data.sentence, data.word),
+            settings.anki.fields.sentence: anki_sentence(
+                data.sentence, word, data.language
+            ),
             settings.anki.fields.meaning: data.definitions,
         },
         "tags": tags,
     }
     if data.replace_suspended:
-        await delete_suspended_anki_word(data.word)
+        await delete_suspended_anki_word(word)
     await call_anki_async("addNote", note=note)
-    remember_created_word(data.word)
+    remember_created_word(word)
     if settings.postprocessing.text.enabled or settings.postprocessing.audio.enabled:
         asyncio.create_task(postprocessor.check_and_process())
     try:
@@ -291,11 +302,17 @@ async def library_view(request: Request):
                     else None
                 )
 
+                language = book.metadata.display_language
                 books.append(
                     {
                         "id": item,
                         "title": book.metadata.title,
-                        "author": ", ".join(book.metadata.authors),
+                        "language": language,
+                        "title_language": book.metadata.title_language,
+                        "authors": [
+                            (name, language if CHINESE_RE.search(name) else None)
+                            for name in book.metadata.authors
+                        ],
                         "chapters": len(book.spine),
                         "character_count": getattr(book, "character_count", 0),
                         "tagged_cards_count": len(tagged_card_ids),
@@ -421,7 +438,7 @@ async def retry_book_dictionary_job(request: Request, item_id: UUID):
 
 
 @app.post("/status/dictionaries/videos/{item_id}/retry")
-async def retry_video_dictionary_job(request: Request, item_id: UUID):
+async def retry_video_dictionary_job(request: Request, item_id: TrackId):
     if not settings.dictionary_generation.enabled:
         raise HTTPException(status_code=409, detail="Dictionary generation is disabled")
 
@@ -456,7 +473,7 @@ async def upload_book(files: list[UploadFile] = File(...)):
 
             book_id = str(book.metadata.generate_key())
             if settings.dictionary_generation.enabled:
-                asyncio.create_task(process_book_background(book_id, book))
+                schedule_book_dictionary_job(book_id, book)
             else:
                 asyncio.create_task(refresh_coverage("books", book_id))
 
@@ -480,6 +497,7 @@ async def delete_book(book_id: UUID):
 
     if os.path.exists(book_path):
         try:
+            cancel_book_dictionary_job(book_id_string)
             shutil.rmtree(book_path)
             load_book_cached.cache_clear()
         except Exception:
@@ -539,6 +557,7 @@ async def read_chapter(request: Request, book_id: UUID, chapter_index: int):
         initial_scroll_percentage = progress.get("scroll_percentage", 0.0)
 
     current_chapter = book.spine[chapter_index]
+    language = book.metadata.display_language
     prev_idx = chapter_index - 1 if chapter_index > 0 else None
     next_idx = chapter_index + 1 if chapter_index < len(book.spine) - 1 else None
     deck_words = set()
@@ -555,6 +574,9 @@ async def read_chapter(request: Request, book_id: UUID, chapter_index: int):
             "request": request,
             "book": book,
             "current_chapter": current_chapter,
+            "chapter_language": current_chapter.language or language,
+            "language": language,
+            "title_language": book.metadata.title_language,
             "chapter_index": chapter_index,
             "book_id": book_id_string,
             "prev_idx": prev_idx,

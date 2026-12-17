@@ -25,13 +25,22 @@ from typing import Literal
 from uuid import UUID, uuid4
 from weakref import WeakValueDictionary
 
-from bs4 import BeautifulSoup, Comment
+from bs4 import BeautifulSoup, Comment, Tag
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
 from core import known_words
+from core.characters import CHINESE_RE, normalize_radicals, normalize_word_keys
 from core.config import settings
-from core.paths import get_book_path, get_video_path
+from core.paths import (
+    TrackId,
+    get_book_path,
+    get_video_dict_path,
+    subtitle_path,
+    track_filename,
+    validate_track_id,
+    video_tracks,
+)
 from integrations import anki
 
 logger = logging.getLogger(__name__)
@@ -45,16 +54,15 @@ _library_sync = threading.Event()
 _syncing = False
 _running = False
 _anki_revision = 0
-VOCABULARY_STATS_VERSION = 1
+VOCABULARY_STATS_VERSION = 6
 WINDOW_SIZE = 1000
 BASE_DICTIONARY = Path(__file__).resolve().parent.parent / "static" / "dict.json"
 VOCABULARY_STATS_FILENAME = "coverage.json"
 MAX_WORD_LEN = 8
 OOV_PENALTY = math.log(50_001)
 RANK_EPSILON = 1e-10
-NUMBERS = set("零一二三四五六七八九十百千万亿两")
-BU_IDIOMS = {"不得了", "不要紧", "不得不", "不由得"}
-CHINESE_RE = re.compile(r"[\u4e00-\u9fff]")
+NUMBERS = set("零一二三四五六七八九十百千万亿两萬億兩〇")
+BU_IDIOMS = {"不得了", "不要紧", "不要緊", "不得不", "不由得"}
 BLOCKS = set("p div h1 h2 h3 h4 h5 h6 li blockquote pre td th".split())
 EXCLUDED = {"rt", "rp", "script", "style"}
 _vocabulary_stats_locks = WeakValueDictionary()
@@ -65,7 +73,12 @@ _vocabulary_stats_locks_lock = threading.Lock()
 def is_punct(word: str) -> bool:
     return bool(word) and (
         all(
-            c.isspace() or unicodedata.category(c)[0] in "PZC" or c in "～×÷"
+            c.isspace()
+            or (
+                unicodedata.category(c)[0] in "PZC"
+                and not (unicodedata.category(c) == "Cn" and CHINESE_RE.match(c))
+            )
+            or c in "～×÷"
             for c in word
         )
         or all(c in "0123456789０１２３４５６７８９" for c in word)
@@ -75,7 +88,7 @@ def is_punct(word: str) -> bool:
 def compositionally_known(word: str, known: set[str]) -> bool:
     if word and all(c in NUMBERS for c in word):
         return True
-    if len(word) >= 2 and word.endswith("们"):
+    if len(word) >= 2 and word.endswith(("们", "們")):
         return word[:-1] in known
     if len(word) >= 2 and word.startswith("第"):
         return all(c in NUMBERS for c in word[1:])
@@ -84,26 +97,34 @@ def compositionally_known(word: str, known: set[str]) -> bool:
     return False
 
 
-def segment(sentence: str, dictionary: dict) -> list[str]:
-    # JS indexes UTF-16 code units, including when a sentence contains emoji.
-    astral = any(ord(c) > 0xFFFF for c in sentence)
-    if astral:
-        encoded = sentence.encode("utf-16-le", errors="surrogatepass")
-        sentence = "".join(
-            chr(int.from_bytes(encoded[i : i + 2], "little"))
-            for i in range(0, len(encoded), 2)
-        )
+def long_word_lengths(dictionary: dict) -> dict[str, set[int]]:
+    """Only try longer dictionary candidates with a matching final character."""
+    lengths = {}
+    for word in dictionary:
+        if len(word) > MAX_WORD_LEN:
+            lengths.setdefault(word[-1], set()).add(len(word))
+    return lengths
+
+
+def segment(sentence: str, dictionary: dict, long_lengths=None) -> list[str]:
+    if long_lengths is None:
+        long_lengths = long_word_lengths(dictionary)
+    sentence = normalize_radicals(sentence)
     n = len(sentence)
     scores = [None] * (n + 1)
     previous = [None] * (n + 1)
     scores[0] = (0, 0.0, 0)
     for i in range(1, n + 1):
-        for j in range(max(0, i - MAX_WORD_LEN), i):
+        extra = long_lengths.get(sentence[i - 1], ())
+        starts = range(max(0, i - MAX_WORD_LEN), i)
+        if extra:
+            starts = sorted(i - length for length in extra if length <= i) + list(
+                starts
+            )
+        for j in starts:
             word = sentence[j:i]
-            if astral:
-                word = word.encode("utf-16-le", errors="surrogatepass").decode(
-                    "utf-16-le", errors="surrogatepass"
-                )
+            if i - j > MAX_WORD_LEN and word not in dictionary:
+                continue
             if is_punct(word):
                 oov, rank = 0, 0
             elif word in dictionary:
@@ -139,14 +160,27 @@ def html_blocks(html: str) -> list[str]:
     soup = BeautifulSoup(html, "html.parser")
     groups = []
     previous_block = None
-    for node in soup.find_all(string=True):
+    for node in soup.descendants:
+        if isinstance(node, Tag) and node.name not in {"br", "hr"}:
+            continue
         if isinstance(node, Comment) or any(p.name in EXCLUDED for p in node.parents):
+            continue
+        if isinstance(node, Tag):
+            previous_block = None
             continue
         block = next((p for p in node.parents if p.name in BLOCKS), soup)
         if block is not previous_block:
             groups.append([])
             previous_block = block
-        groups[-1].append(str(node))
+        # A newline in <pre> ends tap lookup even inside an inline element.
+        if ("\n" in node or "\r" in node) and any(
+            p.name == "pre" for p in node.parents
+        ):
+            first, *rest = re.split(r"\r\n?|\n", str(node))
+            groups[-1].append(first)
+            groups.extend([line] for line in rest)
+        else:
+            groups[-1].append(str(node))
     return ["".join(group) for group in groups]
 
 
@@ -158,7 +192,8 @@ def subtitle_sections(text: str):
         if len(lines) < 3 or " --> " not in lines[1]:
             continue
         label = lines[1].split(" --> ")[0]
-        yield label, [re.sub(r"<[^>]+>", "", " ".join(lines[2:]))]
+        # The player renders each newline as a hard lookup boundary.
+        yield label, re.sub(r"<[^>]+>", "", "\n".join(lines[2:])).split("\n")
 
 
 def build_vocabulary_stats(
@@ -167,13 +202,14 @@ def build_vocabulary_stats(
     counts, current = Counter(), Counter()
     windows, markers, oov = [], [], set()
     total = 0
+    long_lengths = long_word_lengths(dictionary)
     for label, blocks in sections:
         start = total
         for block in blocks:
             if not CHINESE_RE.search(block):
                 continue
             for sentence in re.split(r"(?<=[。！？…])", block):
-                for word in segment(sentence, dictionary):
+                for word in segment(sentence, dictionary, long_lengths):
                     if is_punct(word) or not CHINESE_RE.search(word):
                         continue
                     counts[word] += 1
@@ -248,12 +284,11 @@ def score_vocabulary_stats(vocabulary_stats: dict, known: set[str]) -> dict:
 def item_paths(kind: str, item_id: str):
     if kind not in {"books", "videos"}:
         raise ValueError("Unknown coverage kind")
-    folder = get_book_path(item_id) if kind == "books" else get_video_path(item_id)
-    source = folder / ("book.pkl" if kind == "books" else "subtitles.srt")
-    generated = folder / (
-        "book_dict.json" if kind == "books" else "subtitles_dict.json"
-    )
-    return folder, source, generated
+    if kind == "books":
+        folder = get_book_path(item_id)
+        return folder, folder / "book.pkl", folder / "book_dict.json"
+    source = subtitle_path(item_id)
+    return source.parent, source, get_video_dict_path(item_id)
 
 
 def file_signature(path: Path):
@@ -265,8 +300,8 @@ def file_signature(path: Path):
 
 
 @lru_cache(maxsize=1)
-def _load_base_dictionary(signature: tuple):
-    return json.loads(BASE_DICTIONARY.read_text(encoding="utf-8"))
+def load_base_dictionary(signature: tuple):
+    return normalize_word_keys(json.loads(BASE_DICTIONARY.read_text(encoding="utf-8")))
 
 
 def _input_signature(source: Path, generated: Path) -> list:
@@ -280,11 +315,9 @@ def _input_signature(source: Path, generated: Path) -> list:
     ]
 
 
-def _read_cached_vocabulary_stats(folder: Path, signature: list) -> dict | None:
+def _read_cached_vocabulary_stats(path: Path, signature: list) -> dict | None:
     try:
-        vocabulary_stats = json.loads(
-            (folder / VOCABULARY_STATS_FILENAME).read_text(encoding="utf-8")
-        )
+        vocabulary_stats = json.loads(path.read_text(encoding="utf-8"))
         if vocabulary_stats.get("signature") == signature and all(
             key in vocabulary_stats
             for key in ("counts", "windows", "markers", "oov", "total", "window_size")
@@ -295,13 +328,13 @@ def _read_cached_vocabulary_stats(folder: Path, signature: list) -> dict | None:
     return None
 
 
-def _vocabulary_stats_lock_for(folder: Path):
+def _vocabulary_stats_lock_for(destination: Path):
     # Weak references retire locks once no builder or waiter uses them.
     with _vocabulary_stats_locks_lock:
-        lock = _vocabulary_stats_locks.get(folder)
+        lock = _vocabulary_stats_locks.get(destination)
         if lock is None:
             lock = threading.Lock()
-            _vocabulary_stats_locks[folder] = lock
+            _vocabulary_stats_locks[destination] = lock
         return lock
 
 
@@ -310,14 +343,15 @@ def ensure_vocabulary_stats(
 ) -> tuple[dict | None, str]:
     """Read cached vocabulary statistics or build them under the item's lock."""
     folder, source, generated = item_paths(kind, item_id)
+    destination = folder / track_filename(item_id, VOCABULARY_STATS_FILENAME)
     signature = _input_signature(source, generated)
     if signature[3] is not None:
-        vocabulary_stats = _read_cached_vocabulary_stats(folder, signature)
+        vocabulary_stats = _read_cached_vocabulary_stats(destination, signature)
         if vocabulary_stats is not None:
             return vocabulary_stats, "ready"
     if not build:
         return _build_or_load_vocabulary_stats(kind, item_id, build=False)
-    with _vocabulary_stats_lock_for(folder):
+    with _vocabulary_stats_lock_for(destination):
         # Recheck after acquiring the lock: another caller may have built it.
         return _build_or_load_vocabulary_stats(kind, item_id)
 
@@ -327,6 +361,7 @@ def _build_or_load_vocabulary_stats(
 ) -> tuple[dict | None, str]:
     """Inspect inputs; building requires the item's lock and stable inputs."""
     folder, source, generated = item_paths(kind, item_id)
+    destination = folder / track_filename(item_id, VOCABULARY_STATS_FILENAME)
 
     before = _input_signature(source, generated)
     if before[3] is None:
@@ -340,16 +375,15 @@ def _build_or_load_vocabulary_stats(
     if settings.dictionary_generation.enabled and state.get("status") != "done":
         status = "dictionary_error" if state.get("status") == "error" else "pending"
         return None, status
-    vocabulary_stats = _read_cached_vocabulary_stats(folder, before)
+    vocabulary_stats = _read_cached_vocabulary_stats(destination, before)
     if vocabulary_stats is not None:
         return vocabulary_stats, "ready"
     if not build:
         return None, "analysing"
-    destination = folder / VOCABULARY_STATS_FILENAME
-    dictionary = dict(_load_base_dictionary(tuple(before[4])))
+    dictionary = dict(load_base_dictionary(tuple(before[4])))
     # Match dictionary.js: generated entries do not replace base entries.
     for word in state.get("words", {}):
-        dictionary.setdefault(word, {"f": 100})
+        dictionary.setdefault(normalize_radicals(word), {"f": 100})
     if kind == "books":
         with source.open("rb") as file:
             book = pickle.load(file)
@@ -389,7 +423,7 @@ def _analysis_status(kind, item_id):
     return ensure_vocabulary_stats(kind, item_id, build=False)[1]
 
 
-def _stale_items():
+def _library_items():
     roots = [("books", settings.paths.library, "book.pkl")]
     if settings.video.enabled:
         roots.append(("videos", settings.paths.video_library, "video.pkl"))
@@ -403,13 +437,20 @@ def _stale_items():
                 continue
             if not (folder / metadata).is_file():
                 continue
-            try:
-                if _analysis_status(kind, item_id) == "analysing":
-                    yield kind, item_id
-            except Exception:
-                logger.exception(
-                    "Could not inspect vocabulary for %s %s", kind, item_id
-                )
+            if kind == "books":
+                yield kind, item_id, folder
+            else:
+                for key in video_tracks(item_id).values():
+                    yield kind, key, folder
+
+
+def _stale_items():
+    for kind, item_id, _ in _library_items():
+        try:
+            if _analysis_status(kind, item_id) == "analysing":
+                yield kind, item_id
+        except Exception:
+            logger.exception("Could not inspect vocabulary for %s %s", kind, item_id)
 
 
 class CoverageJobs:
@@ -421,7 +462,7 @@ class CoverageJobs:
         self.process = None
 
     def enqueue(self, kind, item_id):
-        key = (kind, str(UUID(str(item_id))))
+        key = (kind, validate_track_id(str(item_id)))
         if key == self.running:
             # A dictionary completion may race with the worker's final check.
             self.requested_again = True
@@ -535,7 +576,11 @@ def saved_detail(kind, item_id, revision):
     with _lock:
         entry = _load()["items"].get(f"{kind}/{item_id}")
         try:
-            payload = (folder / DETAIL_FILENAME).read_bytes() if entry else None
+            payload = (
+                (folder / track_filename(item_id, DETAIL_FILENAME)).read_bytes()
+                if entry
+                else None
+            )
         except FileNotFoundError:
             payload = None
         if payload is None:
@@ -618,7 +663,7 @@ def _dependencies(stats):
     for word in stats["counts"]:
         if word in oov or len(word) < 2:
             continue
-        if word.endswith("们"):
+        if word.endswith(("们", "們")):
             words.add(word[:-1])
         elif word.startswith("不") and word not in BU_IDIOMS:
             words.add(word[1:])
@@ -633,82 +678,67 @@ def update_results() -> list[tuple[str, str]]:
         state = _load()
         if state["anki"] is None:
             return []
-        known = set(state["anki"]) | set(local["words"])
+        known = set(map(normalize_radicals, state["anki"])) | set(local["words"])
         previous = dict(state["items"])
     entries = {}
     missing_analysis = []
-    roots = [("books", settings.paths.library, "book.pkl")]
-    if settings.video.enabled:
-        roots.append(("videos", settings.paths.video_library, "video.pkl"))
-    for kind, root, metadata in roots:
-        if not root.is_dir():
-            continue
-        for folder in root.iterdir():
-            try:
-                item_id = str(UUID(folder.name))
-            except ValueError:
+    for kind, item_id, folder in _library_items():
+        key = f"{kind}/{item_id}"
+        old = previous.get(key, {})
+        try:
+            _, source, generated = item_paths(kind, item_id)
+            signature = _input_signature(source, generated)
+            relevant = sorted(known.intersection(old.get("dependencies", [])))
+            if (
+                old.get("signature") == signature
+                and old.get("known") == relevant
+                and (folder / track_filename(item_id, DETAIL_FILENAME)).is_file()
+            ):
+                entries[key] = old
                 continue
-            if not (folder / metadata).is_file():
-                continue
-            key = f"{kind}/{item_id}"
-            old = previous.get(key, {})
-            try:
-                _, source, generated = item_paths(kind, item_id)
-                signature = _input_signature(source, generated)
-                relevant = sorted(known.intersection(old.get("dependencies", [])))
-                if (
-                    old.get("signature") == signature
-                    and old.get("known") == relevant
-                    and (folder / DETAIL_FILENAME).is_file()
-                ):
-                    entries[key] = old
-                    continue
-                stats, status = ensure_vocabulary_stats(kind, item_id, build=False)
-                if status == "analysing":
-                    missing_analysis.append((kind, item_id))
-                detail = (
-                    score_vocabulary_stats(stats, known)
-                    if stats
-                    else {"status": status}
-                )
-                revision = str(uuid4())
-                detail["revision"] = revision
-                dependencies = _dependencies(stats) if stats else []
-                summary = {
-                    k: v
-                    for k, v in detail.items()
-                    if k
-                    not in {"vocabulary", "words", "windows", "markers", "window_size"}
-                }
-                entry = {
-                    "summary": summary,
-                    "dependencies": dependencies,
-                    "known": sorted(known.intersection(dependencies)),
-                    # Pending analysis must be revisited when its worker finishes.
-                    "signature": signature if stats else None,
-                }
-                if _input_signature(source, generated) != signature:
-                    vocabulary_changed()
-                    if old:
-                        entries[key] = old
-                    continue
-                payload = gzip.compress(
-                    json.dumps(
-                        detail,
-                        ensure_ascii=False,
-                        separators=(",", ":"),
-                    ).encode(),
-                    compresslevel=6,
-                    mtime=0,
-                )
-                with _lock:
-                    _write(folder / DETAIL_FILENAME, payload)
-                    state["items"][key] = entry
-                entries[key] = entry
-            except Exception:
-                logger.exception("Could not update saved coverage for %s", key)
+            stats, status = ensure_vocabulary_stats(kind, item_id, build=False)
+            if status == "analysing":
+                missing_analysis.append((kind, item_id))
+            detail = (
+                score_vocabulary_stats(stats, known) if stats else {"status": status}
+            )
+            revision = str(uuid4())
+            detail["revision"] = revision
+            dependencies = _dependencies(stats) if stats else []
+            summary = {
+                k: v
+                for k, v in detail.items()
+                if k not in {"vocabulary", "words", "windows", "markers", "window_size"}
+            }
+            entry = {
+                "summary": summary,
+                "dependencies": dependencies,
+                "known": sorted(known.intersection(dependencies)),
+                # Pending analysis must be revisited when its worker finishes.
+                "signature": signature if stats else None,
+            }
+            if _input_signature(source, generated) != signature:
+                vocabulary_changed()
                 if old:
-                    entries[key] = {**old, "signature": None}
+                    entries[key] = old
+                continue
+            payload = gzip.compress(
+                json.dumps(
+                    detail,
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ).encode(),
+                compresslevel=6,
+                mtime=0,
+            )
+            with _lock:
+                _write(folder / track_filename(item_id, DETAIL_FILENAME), payload)
+                state["items"][key] = entry
+            entries[key] = entry
+        except Exception:
+            logger.exception("Could not update saved coverage for %s", key)
+            if old:
+                entries[key] = {**old, "signature": None}
     with _lock:
         state["items"] = entries
         _state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -811,10 +841,12 @@ def library_coverage(kind: Kind):
 
 @router.get("/{kind}/{item_id}")
 def item_coverage(
-    kind: Kind, item_id: UUID, request: Request, revision: UUID | None = None
+    kind: Kind, item_id: TrackId, request: Request, revision: UUID | None = None
 ):
 
     _check_enabled(kind)
+    if kind == "books" and item_id.endswith("-traditional"):
+        raise HTTPException(404, "Item not found")
     folder, _, _ = item_paths(kind, str(item_id))
     if not folder.is_dir():
         raise HTTPException(404, "Item not found")

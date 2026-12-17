@@ -118,7 +118,6 @@ a.toc-link.active {
 
 /* Content Styling (Basic normalization for the book HTML) */
 .book-content {
-  font-family: "Noto Serif SC", serif;
   text-spacing-trim: trim-start;
   overflow-wrap: anywhere;
   word-break: break-word;
@@ -133,7 +132,6 @@ a.toc-link.active {
 .book-content h1,
 .book-content h2,
 .book-content h3 {
-  font-family: -apple-system, sans-serif;
   margin-top: 1.5em;
   color: var(--text-body);
 }

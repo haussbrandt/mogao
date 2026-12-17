@@ -12,7 +12,6 @@ from core.paths import (
     get_book_settings_path,
 )
 
-
 logger = logging.getLogger(__name__)
 
 

@@ -13,6 +13,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
 from core import coverage
+from core.characters import normalize_radicals, normalize_word_keys
 from core.config import settings
 
 router = APIRouter(prefix="/api/known-words")
@@ -21,6 +22,8 @@ logger = logging.getLogger(__name__)
 
 
 class DictionaryEntry(BaseModel):
+    t: str | None = Field(default=None, max_length=128)
+    s: str | None = Field(default=None, max_length=128)
     p: str = Field(default="", max_length=256)
     d: list[Annotated[str, Field(max_length=10000)]] = Field(
         min_length=1, max_length=128
@@ -40,6 +43,7 @@ def load_generated_word_definitions(known: set[str]) -> dict:
     for root, filename in (
         (settings.paths.library, "book_dict.json"),
         (settings.paths.video_library, "subtitles_dict.json"),
+        (settings.paths.video_library, "subtitles_dict-traditional.json"),
     ):
         if not root.is_dir():
             continue
@@ -59,6 +63,7 @@ def load_generated_word_definitions(known: set[str]) -> dict:
             words = data.get("words") if isinstance(data, dict) else None
             if not isinstance(words, dict):
                 continue
+            words = normalize_word_keys(words)
             for word in known.intersection(words):
                 raw = words[word]
                 entries = raw.get("e") if isinstance(raw, dict) else None
@@ -74,6 +79,9 @@ def load_generated_word_definitions(known: set[str]) -> dict:
                     ):
                         continue
                     cleaned = {"p": entry.get("p", ""), "d": entry["d"]}
+                    for key in ("t", "s"):
+                        if isinstance(entry.get(key), str):
+                            cleaned[key] = entry[key]
                     target = result.setdefault(word, {"e": []})["e"]
                     if cleaned not in target:
                         target.append(cleaned)
@@ -107,10 +115,10 @@ def load_local_vocabulary() -> dict:
         ):
             raise ValueError("Invalid local vocabulary file")
         words = {
-            word: WordDefinition.model_validate(raw).model_dump()
+            word: WordDefinition.model_validate(raw).model_dump(exclude_none=True)
             if raw is not None
             else None
-            for word, raw in sorted(words.items())
+            for word, raw in sorted(normalize_word_keys(words).items())
         }
         return {"words": words, "revision": revision}
 
@@ -146,10 +154,11 @@ def set_local_known(
     with _lock:
         state = load_local_vocabulary()
         words = state["words"]
+        word = normalize_radicals(word)
         previous = dict(words)
         if known:
             if definition is not None:
-                words[word] = definition.model_dump()
+                words[word] = definition.model_dump(exclude_none=True)
             else:
                 words.setdefault(word, None)
         else:

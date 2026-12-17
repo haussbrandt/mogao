@@ -49,6 +49,7 @@ window.addToAnki = function (btn, id) {
     body: JSON.stringify({
       book_id: id,
       word: word,
+      language: btn.dataset.language,
       replace_suspended: replaceSuspended,
       pinyin: pinyin,
       sentence: currentSentence,
@@ -86,9 +87,10 @@ window.addToAnkiFromVideo = function (btn, id) {
     body: JSON.stringify({
       book_id: id,
       word: word,
+      language: btn.dataset.language,
       replace_suspended: replaceSuspended,
       pinyin: pinyin,
-      sentence: subs.text,
+      sentence: normalizeSentenceWhitespace(subs.text),
       definitions: definitionsHTML,
       start: subs.start,
       end: subs.end,

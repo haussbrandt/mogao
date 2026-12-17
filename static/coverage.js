@@ -217,7 +217,9 @@ function initializeCoverage() {
 
   function updateButton(button, score) {
     const card = button.closest("[data-sort-card]");
-    card.dataset.coverage = score.status === "ready" ? score.coverage : "";
+    if (!card.dataset.sortTrack || card.dataset.sortTrack === button.dataset.coverageId) {
+      card.dataset.coverage = score.status === "ready" ? score.coverage : "";
+    }
     button.textContent =
       score.status === "ready"
         ? `${number(score.coverage)}% known`
@@ -228,6 +230,7 @@ function initializeCoverage() {
             no_subtitles: "No subtitles",
             empty: "No Chinese text",
           }[score.status] || "Coverage unavailable";
+    if (button.dataset.script) button.textContent += ` (${button.dataset.script[0]})`;
     button.title = "Vocabulary coverage";
     button.setAttribute("aria-label", `${button.textContent} · Open vocabulary coverage`);
   }
@@ -266,7 +269,7 @@ function initializeCoverage() {
       // Keep the known-word action available even for dictionary misses.
       lookupRenderer.show([result || {
         word, entries: [{ pinyin: "", definitions: ["No definition found."] }],
-      }]);
+      }], selectedButton.dataset.language);
     } catch (error) {
       if (request !== lookupRequest) return;
       loading.textContent = "Could not load dictionary. Close and try again.";
@@ -305,17 +308,20 @@ function initializeCoverage() {
       const wordButton = document.createElement("button");
       wordButton.type = "button";
       wordButton.className = "custom-dictionary-word";
+      wordButton.lang = selectedButton.dataset.language;
       wordButton.textContent = word;
       wordButton.setAttribute("aria-label", `Look up ${word}`);
       wordButton.addEventListener("click", () => void openLookup(word));
       heading.appendChild(wordButton);
       article.appendChild(heading);
       for (const entry of raw.e || []) {
+        const label = counterpartLabel(word, entry);
+        if (label) article.appendChild(label);
         const pronunciation = document.createElement("p");
         pronunciation.className = "custom-dictionary-pinyin";
         pronunciation.textContent = entry.p || "";
         article.appendChild(pronunciation);
-        article.appendChild(createDefinitionList(entry.d || [], word));
+        article.appendChild(createDefinitionList(entry.d || [], word, entry, wordButton.lang));
       }
       fragment.appendChild(article);
     }
@@ -422,6 +428,7 @@ function initializeCoverage() {
       const chip = document.createElement("button");
       chip.type = "button";
       chip.className = "coverage-word";
+      chip.lang = selectedButton.dataset.language;
       chip.textContent = `${item.word} × ${item.count}`;
       chip.title = item.unrecognized ? "Look up · Unrecognized word" : "Look up";
       chip.addEventListener("click", () => void openLookup(item.word));
@@ -556,30 +563,55 @@ function initializeCoverage() {
     }
   }
 
+  const scripts = document.getElementById("coverage-scripts");
+
+  function selectTrack(button, dictionary) {
+    selectedButton = button;
+    itemDictionary = null;
+    dictionaryRequest++;
+    generatedDictionary = null;
+    dictionarySearch.value = "";
+    dictionaryEntries.replaceChildren();
+    data = null;
+    showAll = false;
+    wholeItem = false;
+    for (const tab of scripts?.children || []) {
+      tab.setAttribute("aria-pressed", String(tab.textContent === button.dataset.script));
+    }
+    selectTab(dictionary);
+    document.getElementById("coverage-panel").scrollTop = 0;
+    document.getElementById("custom-dictionary-panel").scrollTop = 0;
+    void loadDetail();
+    void loadItemDictionary().catch(() => {});
+  }
+
   for (const button of buttons) {
     const preload = () => void coverageData.load(button.dataset.coverageId).catch(() => {});
     button.addEventListener("pointerenter", preload);
     button.addEventListener("focus", preload);
     button.addEventListener("click", (event) => {
       event.stopPropagation();
-      selectedButton = button;
-      itemDictionary = null;
-      dictionaryRequest++;
-      generatedDictionary = null;
-      dictionarySearch.value = "";
-      dictionaryEntries.replaceChildren();
-      data = null;
-      selectTab(false);
-      document.getElementById("coverage-panel").scrollTop = 0;
-      document.getElementById("custom-dictionary-panel").scrollTop = 0;
-      showAll = false;
-      wholeItem = false;
-      document.getElementById("coverage-item-title").textContent =
-        button.dataset.coverageTitle;
+      if (scripts) {
+        scripts.replaceChildren();
+        const card = button.closest("[data-sort-card]");
+        for (const track of card.querySelectorAll("[data-coverage-id]")) {
+          const tab = document.createElement("button");
+          tab.type = "button";
+          tab.className = "coverage-scope-button";
+          tab.textContent = track.dataset.script;
+          tab.addEventListener("click", () => {
+            if (track !== selectedButton) selectTrack(track, dictionaryTab.tabIndex === 0);
+          });
+          scripts.append(tab);
+        }
+      }
+      const title = document.getElementById("coverage-item-title");
+      title.lang = button.closest("[data-sort-card]").querySelector(".book-title, .video-title").lang;
+      title.textContent = button.dataset.coverageTitle;
+      // Cached coverage renders synchronously and needs the visible chart width.
       dialog.showModal();
       lockLibraryScroll();
-      void loadDetail();
-      void loadItemDictionary().catch(() => {});
+      selectTrack(button, false);
     });
   }
   document
@@ -645,7 +677,7 @@ function initializeCoverage() {
     void loadDictionary().catch(() => {});
     coverageData.setRevisions(Object.fromEntries(buttons.map((button) => [
       button.dataset.coverageId,
-      { revision: button.closest("[data-sort-card]").dataset.coverageRevision },
+      { revision: button.dataset.coverageRevision ?? button.closest("[data-sort-card]").dataset.coverageRevision },
     ])));
     warmDetails();
     void loadLibrary();

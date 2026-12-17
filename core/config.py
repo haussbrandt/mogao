@@ -5,6 +5,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     PositiveInt,
+    StrictBool,
     field_validator,
     model_validator,
 )
@@ -18,6 +19,10 @@ class SettingsModel(BaseModel):
         frozen=True,
         extra="forbid",
     )
+
+
+class ServerSettings(SettingsModel):
+    secure_cookies: StrictBool = True
 
 
 class AnkiFields(SettingsModel):
@@ -98,11 +103,11 @@ class DictionaryGeneration(SettingsModel):
     enabled: bool
     base_url: str
     llm: str
-    chunk_size: PositiveInt
     requests_per_minute: PositiveInt
 
 
 class AppSettings(SettingsModel):
+    server: ServerSettings = ServerSettings()
     anki: AnkiSettings
     paths: Paths
     video: VideoSettings

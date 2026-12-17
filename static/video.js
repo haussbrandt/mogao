@@ -242,13 +242,14 @@ let selectedSubIndex = -1;
 let activeLookupRoot = overlay;
 
 const dictionaryPopupRenderer = createDictionaryPopupRenderer(popBody, {
-  createEntryAction({ item, entry, definitionsHTML }) {
+  createEntryAction({ item, entry, language, definitionsHTML }) {
     if (!window.MOGAO_CONFIG.ankiEnabled) return null;
 
     const button = document.createElement("button");
     button.type = "button";
     button.className = "anki-btn";
     button.dataset.word = item.word;
+    button.dataset.language = language;
     button.dataset.pinyin = entry.pinyin;
     button.dataset.defs = encodeBase64Utf8(definitionsHTML);
     button.dataset.segmentedsubs = JSON.stringify(
@@ -275,14 +276,14 @@ function parseSRT(text) {
   return text
     .replace(/\r\n?/g, "\n")
     .trim()
-    .split(/\n\n+/)
+    .split(/\n\s*\n/)
     .map((block) => {
       const lines = block.split("\n");
       if (lines.length < 3 || !lines[1].includes(" --> ")) return null;
       const [start, end] = lines[1].split(" --> ").map(timeToSeconds);
       const text = lines
         .slice(2)
-        .join(" ")
+        .join("\n")
         .replace(/<[^>]+>/g, "");
       return { start, end, text };
     })
@@ -295,7 +296,8 @@ function renderSubtitle(sub) {
   overlay.innerHTML = "";
   const span = document.createElement("span");
   span.className = "subtitle-text";
-  span.textContent = sub.text;
+  // Setting innerText renders cue newlines as <br> lookup boundaries.
+  span.innerText = sub.text;
   overlay.appendChild(span);
 }
 
@@ -325,7 +327,7 @@ function renderTranscript() {
     const text = document.createElement("span");
     text.className = "transcript-text";
     text.dataset.lookupRoot = "";
-    text.textContent = sub.text;
+    text.innerText = sub.text;
 
     line.append(time, text);
     transcriptLines.appendChild(line);
@@ -429,22 +431,94 @@ video.addEventListener("seeking", updateSubtitle);
 video.addEventListener("seeked", updateSubtitle);
 video.addEventListener("play", updateSubtitle);
 
-if (window.MOGAO_CONFIG.hasSubtitles) {
-  fetch(
-    `${window.MOGAO_CONFIG.videoBasePath}/${window.MOGAO_CONFIG.videoId}/subtitles`,
-  )
-    .then((r) => {
-      if (!r.ok) throw new Error(`Subtitle fetch failed: ${r.status}`);
-      return r.text();
-    })
-    .then((text) => {
-      segmentedSubs = parseSRT(text);
-      subtitlePlayback.setCues(segmentedSubs);
-      renderTranscript();
-      lastSubIndex = -1;
-      updateSubtitle();
-    })
-    .catch((err) => console.error("Could not load subtitles:", err));
+const scriptToggle = document.getElementById("subtitle-script-toggle");
+const { tracks, videoBasePath } = window.MOGAO_CONFIG;
+let activeScript = window.MOGAO_CONFIG.activeScript;
+const scriptNames = { simplified: "Simplified", traditional: "Traditional" };
+const otherScript = () => activeScript === "simplified" ? "traditional" : "simplified";
+
+function setSwitch(button, current, other) {
+  button.textContent = current;
+  button.disabled = !other;
+  button.setAttribute("aria-label", other ? `${current}. Switch to ${other}` : current);
+}
+
+function showScript() {
+  setSwitch(scriptToggle, scriptNames[activeScript],
+    tracks[otherScript()] && scriptNames[otherScript()]);
+}
+
+const trackLoads = new Map();
+let activeTrack = null;
+
+async function preloadTrack(script) {
+  const key = tracks[script];
+  const track = { words: {} };
+  loadGeneratedDictionary(`${videoBasePath}/api/video-dict/${key}`, words => {
+    track.words = words;
+    // A late response or refresh must never change the other script's lookup.
+    if (track === activeTrack) replaceGeneratedDictionaryWords(words);
+  }).catch(error => console.warn(`Could not load ${script} dictionary`, error));
+
+  const response = await fetch(`${videoBasePath}/${key}/subtitles`);
+  if (!response.ok) throw new Error(`Subtitle fetch failed: ${response.status}`);
+  track.cues = parseSRT(await response.text());
+  return track;
+}
+
+function getTrack(script) {
+  if (!trackLoads.has(script)) {
+    const pending = preloadTrack(script).catch(error => {
+      trackLoads.delete(script); // Retry a failed preload on the next selection.
+      console.error(`Could not load ${script} track`, error);
+      return null;
+    });
+    trackLoads.set(script, pending);
+  }
+  return trackLoads.get(script);
+}
+
+async function loadTrack(script) {
+  scriptToggle.disabled = true;
+  const track = await getTrack(script);
+  if (!track) {
+    showScript();
+    alert(`Could not load ${scriptNames[script]} subtitles.`);
+    return;
+  }
+
+  // Commit cues and lookup together, without yielding between them.
+  closePopup();
+  activeLookupRoot = overlay;
+  activeTrack = track;
+  const language = window.MOGAO_CONFIG.trackLanguages[script];
+  overlay.lang = language;
+  transcriptLines.lang = language;
+  replaceGeneratedDictionaryWords(track.words);
+  segmentedSubs = track.cues;
+  pinnedSubtitleIndex = -1;
+  selectedSubIndex = -1;
+  subtitlePlayback.setCues(segmentedSubs);
+  renderTranscript();
+  lastSubIndex = null;
+  updateSubtitle();
+  if (script !== activeScript) {
+    activeScript = script;
+    saveSubtitleSetting("script", script);
+  }
+  showScript();
+}
+
+if (activeScript) {
+  // Don't hold up subtitle display while the large base dictionary loads.
+  loadDictionary().then(() => {
+    if (activeTrack) replaceGeneratedDictionaryWords(activeTrack.words);
+  }).catch(() => {});
+  setTranscriptMode(!transcriptPanel.hidden);
+  showScript();
+  void loadTrack(activeScript);
+  if (tracks[otherScript()]) void getTrack(otherScript());
+  scriptToggle.addEventListener("click", () => void loadTrack(otherScript()));
 }
 
 function closePopup() {
@@ -482,49 +556,51 @@ function setTranscriptMode(enabled) {
   closePopup();
   transcriptPanel.hidden = !enabled;
   overlay.hidden = enabled;
-  modeToggle.textContent = enabled ? "Subtitles" : "Transcript";
-  modeToggle.setAttribute("aria-pressed", String(enabled));
+  setSwitch(modeToggle, enabled ? "Transcript" : "Subtitles", enabled ? "Subtitles" : "Transcript");
   if (enabled) updateActiveTranscriptLine(lastSubIndex);
 }
 
-let subtitleModeSave = Promise.resolve();
+let subtitleSettingSave = Promise.resolve();
 modeToggle?.addEventListener("click", () => {
   const enabled = transcriptPanel.hidden;
   setTranscriptMode(enabled);
+  saveSubtitleSetting("mode", enabled ? "transcript" : "subtitles");
+});
+
+function saveSubtitleSetting(setting, value) {
   // Save in click order so a slower request cannot overwrite the latest choice.
-  subtitleModeSave = subtitleModeSave.then(async () => {
+  subtitleSettingSave = subtitleSettingSave.then(async () => {
     const response = await fetch(
-      `${window.MOGAO_CONFIG.videoBasePath}/api/save-subtitle-mode`,
+      `${window.MOGAO_CONFIG.videoBasePath}/api/save-subtitle-${setting}`,
       {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           "X-Mogao-Request": "1",
         },
-        body: JSON.stringify({ subtitle_mode: enabled ? "transcript" : "subtitles" }),
+        body: JSON.stringify({ [`subtitle_${setting}`]: value }),
         keepalive: true,
       },
     );
     if (!response.ok) {
       throw new Error(`${response.status} ${response.statusText}`);
     }
-  }).catch((error) => console.error("Could not save subtitle mode", error));
-});
+  }).catch((error) => console.error("Could not save subtitle setting", error));
+}
 
 const subtitleMenu = document.getElementById("subtitle-menu-container");
-const replaceSubtitles = document.getElementById("replace-subtitles");
-const removeSubtitles = document.getElementById("remove-subtitles");
+const subtitleActions = document.querySelectorAll("[data-upload], [data-remove]");
 const subInput = document.getElementById("sub-input");
 
 function setSubtitleActionsDisabled(disabled) {
-  for (const control of [subInput, replaceSubtitles, removeSubtitles]) {
+  for (const control of [subInput, ...subtitleActions]) {
     if (control) control.disabled = disabled;
   }
 }
 
-async function submitSubtitleChange(action, body) {
+async function submitSubtitleChange(action, script, body) {
   const response = await fetch(
-    `${window.MOGAO_CONFIG.videoBasePath}/${action}-subtitles/${window.MOGAO_CONFIG.videoId}`,
+    `${window.MOGAO_CONFIG.videoBasePath}/${action}-subtitles/${window.MOGAO_CONFIG.videoId}?script=${script}`,
     { method: "POST", headers: { "X-Mogao-Request": "1" }, body },
   );
   if (!response.ok) {
@@ -550,24 +626,26 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
-replaceSubtitles?.addEventListener("click", () => {
-  subtitleMenu.open = false;
-  subInput.click();
-});
-
-removeSubtitles?.addEventListener("click", async () => {
-  subtitleMenu.open = false;
-  if (!confirm("Remove the subtitles from this video?")) return;
-  setSubtitleActionsDisabled(true);
-  try {
-    await submitSubtitleChange("remove");
-    location.reload();
-  } catch (error) {
-    setSubtitleActionsDisabled(false);
-    alert(`Could not remove subtitles: ${error.message}`);
-    console.error(error);
-  }
-});
+for (const action of subtitleActions) {
+  action.addEventListener("click", async () => {
+    subtitleMenu.open = false;
+    if (action.dataset.upload) {
+      subInput.dataset.script = action.dataset.upload;
+      subInput.click();
+      return;
+    }
+    const script = action.dataset.remove;
+    if (!confirm(`Remove ${scriptNames[script]} subtitles from this video?`)) return;
+    setSubtitleActionsDisabled(true);
+    try {
+      await submitSubtitleChange("remove", script);
+      location.reload();
+    } catch (error) {
+      setSubtitleActionsDisabled(false);
+      alert(`Could not remove subtitles: ${error.message}`);
+    }
+  });
+}
 
 transcriptLines?.addEventListener("click", (e) => {
   const time = e.target.closest(".transcript-time");
@@ -587,57 +665,14 @@ function lookupSubtitle(e) {
     : lastSubIndex;
   activeLookupRoot = subtitleText.closest("[data-lookup-root]") || overlay;
 
-  let range,
-    x = e.clientX,
-    y = e.clientY;
-  if (document.caretRangeFromPoint) {
-    range = document.caretRangeFromPoint(x, y);
-  } else if (document.caretPositionFromPoint) {
-    const pos = document.caretPositionFromPoint(x, y);
-    range = document.createRange();
-    range.setStart(pos.offsetNode, pos.offset);
-    range.collapse(true);
-  }
-
-  let hasChinese = false,
-    textChunk = "",
-    startNode,
-    startOffset;
-
-  if (range && range.startContainer.nodeType === Node.TEXT_NODE) {
-    startNode = range.startContainer;
-    startOffset = range.startOffset;
-
-    if (startOffset > 0) {
-      const tempRange = document.createRange();
-      tempRange.setStart(startNode, startOffset - 1);
-      tempRange.setEnd(startNode, startOffset);
-      for (const rect of tempRange.getClientRects()) {
-        if (
-          x >= rect.left &&
-          x <= rect.right &&
-          y >= rect.top &&
-          y <= rect.bottom
-        ) {
-          startOffset -= 1;
-          break;
-        }
-      }
-    }
-
-    textChunk = getSmartSnippet(startNode, startOffset);
-    const cleanChunk = textChunk.replace(/\s/g, "");
-    if (cleanChunk && cleanChunk[0].match(/[\u4e00-\u9fff]/)) {
-      hasChinese = true;
-      currentSentence = getSentence(startNode, startOffset);
-    }
-  }
-
-  if (!hasChinese) {
+  const lookup = lookupAtPoint(activeLookupRoot, e.clientX, e.clientY);
+  if (!lookup) {
     closePopup();
     return;
   }
 
+  const { startNode, startOffset, results } = lookup;
+  currentSentence = getSentence(startNode, startOffset, results[0]?.sourceLength);
   resetUI({ keepSpacer: true });
   dictionaryPopupRenderer.start("Searching...");
   popup.classList.add("visible");
@@ -645,56 +680,36 @@ function lookupSubtitle(e) {
   transcriptPanel?.classList.add("popup-open");
   scrollTranscriptLineIntoPosition(transcriptLine, "auto");
 
-  const results = performLookup(textChunk);
-
   if (results.length > 0) {
-    highlightRange(startNode, startOffset, results[0].length);
+    highlightRange(startNode, startOffset, results[0].sourceLength);
   }
-  dictionaryPopupRenderer.show(results);
+  dictionaryPopupRenderer.show(results, overlay.lang);
 }
 
 overlay.addEventListener("click", lookupSubtitle);
 transcriptLines?.addEventListener("click", lookupSubtitle);
 
 document.addEventListener("click", (e) => {
-  if (
-    !popup.contains(e.target) &&
-    !overlay.contains(e.target) &&
-    !transcriptLines?.contains(e.target)
-  ) {
+  // A second tap can remove the original highlight span before bubbling here.
+  const path = e.composedPath();
+  if (!path.includes(popup) && !path.includes(overlay) && !path.includes(transcriptLines)) {
     closePopup();
   }
 });
 
-if (subInput) {
-  subInput.addEventListener("change", async (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
-    setSubtitleActionsDisabled(true);
-
-    const status = document.getElementById("sub-upload-status");
-    if (status) status.textContent = "Uploading…";
-    if (replaceSubtitles) {
-      replaceSubtitles.textContent = "Uploading…";
-    }
-
-    const form = new FormData();
-    form.append("file", file);
-
-    try {
-      await submitSubtitleChange("upload", form);
-      if (status) status.textContent = "Done! Reloading…";
-      location.reload();
-    } catch (err) {
-      setSubtitleActionsDisabled(false);
-      if (status) status.textContent = `Upload failed: ${err.message}`;
-      if (replaceSubtitles) {
-        replaceSubtitles.textContent = "Replace subtitles";
-        alert(`Could not replace subtitles: ${err.message}`);
-      }
-      console.error(err);
-    } finally {
-      subInput.value = "";
-    }
-  });
-}
+subInput.addEventListener("change", async () => {
+  const file = subInput.files[0];
+  if (!file) return;
+  setSubtitleActionsDisabled(true);
+  const form = new FormData();
+  form.append("file", file);
+  try {
+    await submitSubtitleChange("upload", subInput.dataset.script, form);
+    location.reload();
+  } catch (error) {
+    setSubtitleActionsDisabled(false);
+    alert(`Could not upload subtitles: ${error.message}`);
+  } finally {
+    subInput.value = "";
+  }
+});

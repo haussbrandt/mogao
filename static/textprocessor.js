@@ -1,3 +1,5 @@
+const CHINESE_RE = /\p{Script=Han}/u;
+
 function getLookupRoot(startNode) {
   return startNode.parentElement?.closest("[data-lookup-root]") || bookContent;
 }
@@ -24,27 +26,79 @@ function getTreeWalker(startNode) {
   return walker;
 }
 
-function getSmartSnippet(startNode, startOffset) {
-  if (!isReadingTextNode(startNode)) return "";
+const READING_BLOCKS = "p, div, h1, h2, h3, h4, h5, h6, li, blockquote, pre, td, th";
 
-  let text = "";
-  const walker = getTreeWalker(startNode);
+function* readingCharacters(startNode, startOffset) {
+  const root = getLookupRoot(startNode);
+  const block = getBlockParent(startNode);
+  // Stay within the current block and cue. Expose breaks and nested blocks
+  // to the walker so they end the prefix instead of joining unrelated text.
+  const walker = document.createTreeWalker(
+    block && root.contains(block) ? block : root,
+    NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT,
+    {
+      acceptNode(node) {
+        if (node.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
+        if (node.matches(LOOKUP_NON_READING_SELECTOR)) return NodeFilter.FILTER_REJECT;
+        return node.matches("br, hr, " + READING_BLOCKS)
+          ? NodeFilter.FILTER_ACCEPT
+          : NodeFilter.FILTER_SKIP;
+      },
+    },
+  );
+  walker.currentNode = startNode;
+  const preformatted = startNode.parentElement.closest("pre");
   let node = startNode;
-  let currentOffset = startOffset;
-  while (node && text.length < 8) {
-    let val = node.textContent;
-    text += val.substring(currentOffset);
+  let offset = startOffset;
+  while (node?.nodeType === Node.TEXT_NODE) {
+    for (const char of node.data.slice(offset)) {
+      if (preformatted && (char === "\n" || char === "\r")) return;
+      yield char;
+    }
     node = walker.nextNode();
-    currentOffset = 0;
+    offset = 0;
   }
-  return text;
+}
+
+function characterStart(text, offset) {
+  // A supplementary code point starting one unit back straddles the caret.
+  return text.codePointAt(offset - 1) > 0xffff ? offset - 1 : offset;
+}
+
+function lookupAtPoint(root, x, y) {
+  const range = document.caretRangeFromPoint?.(x, y);
+  const position = range ? null : document.caretPositionFromPoint?.(x, y);
+  const node = range?.startContainer ?? position?.offsetNode;
+  if (node?.nodeType !== Node.TEXT_NODE || !root.contains(node) ||
+      !isReadingTextNode(node)) return null;
+
+  let offset = characterStart(node.data, range?.startOffset ?? position.offset);
+  // A tap on the trailing half of a glyph puts the caret after it.
+  if (offset > 0) {
+    const previous = characterStart(node.data, offset - 1);
+    const glyph = document.createRange();
+    glyph.setStart(node, previous);
+    glyph.setEnd(node, offset);
+    for (const rect of glyph.getClientRects()) {
+      if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
+        offset = previous;
+        break;
+      }
+    }
+  }
+
+  if (offset === node.length || /\s/.test(node.data[offset])) return null;
+  const results = performLookup(readingCharacters(node, offset));
+  if (!results.length) {
+    const character = String.fromCodePoint(node.data.codePointAt(offset));
+    if (!CHINESE_RE.test(character)) return null;
+  }
+  return { startNode: node, startOffset: offset, results };
 }
 
 function getBlockParent(node) {
   if (!node || !node.parentElement) return null;
-  return node.parentElement.closest(
-    "p, div, h1, h2, h3, h4, h5, h6, li, blockquote",
-  );
+  return node.parentElement.closest(READING_BLOCKS);
 }
 
 function getSentenceSuffix(startNode, startOffset) {
@@ -93,7 +147,11 @@ function getSentenceSuffix(startNode, startOffset) {
   return { text, node, offset };
 }
 
-function getSentence(startNode, startOffset) {
+function normalizeSentenceWhitespace(text) {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+function getSentence(startNode, startOffset, sourceLength = 0) {
 	if (!isReadingTextNode(startNode)) return "";
 
 	const terminators = /[。！？.!?]/;
@@ -148,11 +206,12 @@ function getSentence(startNode, startOffset) {
 		continue;
 	  }
 
-	  let match = textToProcess.match(terminators);
+	  // Skip punctuation inside the matched text, even across inline elements.
+	  const skip = Math.max(0, sourceLength - rightText.length);
+	  const match = textToProcess.slice(skip).match(terminators);
 
 	  if (match) {
-		let termIdx = match.index;
-		let endIdx = termIdx + 1;
+		const endIdx = skip + match.index + 1;
 
 		let chunk = textToProcess.substring(0, endIdx);
 
@@ -184,14 +243,11 @@ function getSentence(startNode, startOffset) {
 	  } else {
 		rightText += textToProcess;
 		textToProcess = "";
-		if (rightText.length > 500) break;
+		if (rightText.length > 500 && rightText.length >= sourceLength) break;
 	  }
 	}
 
-	return (leftText + rightText)
-	  .replace(/[\r\n\t]+/g, "")
-	  .replace(/\s+/g, " ")
-	  .trim();
+	return normalizeSentenceWhitespace(leftText + rightText);
 	}
 
 	function highlightRange(startNode, startOffset, length) {
@@ -202,12 +258,8 @@ function getSentence(startNode, startOffset) {
 	let currentOffset = startOffset;
 	while (charsNeeded > 0 && currentNode) {
 	  const text = currentNode.textContent;
-	  let endOffset = currentOffset;
-	  // Lookup strips whitespace, so only non-whitespace consumes the match.
-	  while (endOffset < text.length && charsNeeded > 0) {
-		if (!/\s/.test(text[endOffset])) charsNeeded--;
-		endOffset++;
-	  }
+	  const endOffset = Math.min(text.length, currentOffset + charsNeeded);
+	  charsNeeded -= endOffset - currentOffset;
 	  if (endOffset > currentOffset) {
 		nodesToWrap.push({
 		  node: currentNode,

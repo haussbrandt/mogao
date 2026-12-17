@@ -3,10 +3,12 @@ import base64
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from functools import lru_cache
 from html import escape, unescape
 
@@ -15,7 +17,9 @@ import requests
 from elevenlabs.client import ElevenLabs
 
 from core import coverage
+from core.characters import normalize_radicals
 from core.config import AnkiKnownSource, settings
+from core.language import chinese_tag, script_hint
 from core.paths import named_temp_path
 from integrations.llm_client import LLMResponseError, generate_json
 
@@ -32,13 +36,29 @@ ANKI_MODEL_CSS = """\
   color: #222222;
   background-color: #fdf6e3;
 }
+.hanzi, .sentence, .english [lang]:lang(zh) {
+  font-family: "Noto Sans CJK SC", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+.english [lang]:is(:lang(zh-Hant), :lang(zh-TW), :lang(zh-HK), :lang(zh-MO)),
+.sentence [lang]:lang(zh-Hant),
+.hanzi [lang="zh-Hant"] {
+  font-family: "Noto Sans CJK TC", "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif;
+}
+/* Keep a language hint for system fallback fonts, even without Noto installed. */
+.hanzi [lang="zh-Hant"] {
+  display: none;
+}
+.card:has(.sentence [lang="zh-Hant"]) .hanzi [lang="zh-Hans"] {
+  display: none;
+}
+.card:has(.sentence [lang="zh-Hant"]) .hanzi [lang="zh-Hant"] {
+  display: inline;
+}
 .hanzi {
-  font-family: SimSun;
   font-size: 78px;
   text-align: center;
 }
 .sentence {
-  font-family: SimSun;
   font-size: 24px;
   text-align: left;
 }
@@ -58,6 +78,10 @@ ANKI_MODEL_CSS = """\
   font-family: Georgia;
   font-size: 16px;
 }
+.english > .entry-counterpart {
+  text-align: center;
+  font-size: 18px;
+}
 .meaningSent {
   font-family: Georgia;
   font-size: 16px;
@@ -75,14 +99,57 @@ u {
 """
 
 
-def underline_word(sentence: str, word: str) -> str:
+# ECMAScript \s in performLookup includes FEFF and excludes Python-only controls.
+_LOOKUP_SPACE = r"[\t-\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]"
+
+
+def find_word_spans(sentence: str, word: str) -> Iterator[tuple[int, int]]:
+    """Match lookup's literal, collapsed and compact forms in source coordinates."""
     if not word:
-        return escape(sentence, quote=False)
-    separator = f"<u>{escape(word, quote=False)}</u>"
-    return separator.join(escape(part, quote=False) for part in sentence.split(word))
+        return
+    word = normalize_radicals(word)
+    parts = re.split(_LOOKUP_SPACE + "+", word)
+    if len(parts) == 1:
+        # A compact headword can omit formatting spaces anywhere inside it.
+        pattern = (_LOOKUP_SPACE + "*").join(map(re.escape, word))
+    elif all(parts):
+        # A space in the headword still requires a gap in the source.
+        pattern = (_LOOKUP_SPACE + "+").join(map(re.escape, parts))
+    else:
+        pattern = re.escape(word)
+
+    # Radical normalization is one-to-one, so offsets apply to the original.
+    for match in re.finditer(pattern, normalize_radicals(sentence)):
+        yield match.span()
 
 
-def remove_underline(sentence: str) -> str:
+def underline_word(sentence: str, word: str) -> str:
+    parts = []
+    start = 0
+    for index, end in find_word_spans(sentence, word):
+        parts.append(escape(sentence[start:index], quote=False))
+        parts.append(f"<u>{escape(sentence[index:end], quote=False)}</u>")
+        start = end
+    parts.append(escape(sentence[start:], quote=False))
+    return "".join(parts)
+
+
+def anki_sentence(sentence: str, word: str, language: str | None) -> str:
+    html = underline_word(sentence, word)
+    tag = chinese_tag(language)
+    if not tag:
+        return html
+    script, _ = script_hint(tag)
+    lang = {"traditional": "zh-Hant", "simplified": "zh-Hans"}.get(script, "zh")
+    return f'<span lang="{lang}">{html}</span>'
+
+
+def sentence_text(sentence: str) -> str:
+    # Strip only our markup before decoding literal angle brackets in the text.
+    if sentence.startswith(
+        ('<span lang="zh-Hans">', '<span lang="zh-Hant">', '<span lang="zh">')
+    ):
+        sentence = sentence.partition(">")[2].removesuffix("</span>")
     return unescape(sentence.replace("<u>", "").replace("</u>", ""))
 
 
@@ -264,7 +331,7 @@ class Postprocessor:
                 fields = card["fields"]
                 batch_data_by_note[note_id] = {
                     "id": note_id,
-                    "source_text": remove_underline(
+                    "source_text": sentence_text(
                         fields[settings.anki.fields.sentence]["value"]
                     ),
                     "source_word": fields[settings.anki.fields.word]["value"],
@@ -344,18 +411,20 @@ class Postprocessor:
                 source_text = card["fields"][settings.anki.fields.sentence]["value"]
                 source_word = card["fields"][settings.anki.fields.word]["value"]
                 logger.info(f"Adding audio to Anki note {note_id}")
-                sentence_clean = remove_underline(source_text)
+                sentence_clean = sentence_text(source_text)
                 response = self.call_elevenlabs_api(sentence_clean)
                 audio64 = response.audio_base_64
 
                 sentence = "".join(response.alignment.characters)
-                start_index = sentence.index(source_word)
-                end_index = start_index + len(source_word) - 1
+                span = next(find_word_spans(sentence, source_word), None)
+                if span is None:
+                    raise ValueError("Headword missing from speech alignment")
+                start_index, end = span
 
                 start_sec = response.alignment.character_start_times_seconds[
                     start_index
                 ]
-                end_sec = response.alignment.character_end_times_seconds[end_index]
+                end_sec = response.alignment.character_end_times_seconds[end - 1]
 
                 sentence_audio_path = named_temp_path(f"{note_id}.mp3")
                 word_audio_path = named_temp_path(f"{source_word}.mp3")
@@ -645,11 +714,21 @@ def _create_anki_model() -> None:
     )
 
 
+def _anki_headword() -> str:
+    # CSS selects one rendering of the same plain Word field on both sides.
+    word = _anki_field(settings.anki.fields.word)
+    return (
+        '<div class="hanzi">'
+        f'<span lang="zh-Hans">{word}</span>'
+        f'<span lang="zh-Hant">{word}</span>'
+        "</div>"
+    )
+
+
 def _anki_model_front_template() -> str:
     fields = settings.anki.fields
     return f"""\
-<div class=hanzi>{_anki_field(fields.word)}</div>
-<span style="font-family:SimSun; font-size: 22px; color: #B80000"></span>
+{_anki_headword()}
 <div class=pinyin><br></div>
 <div class=english><br></div>
 <div class=description><br></div>
@@ -660,8 +739,7 @@ def _anki_model_front_template() -> str:
 def _anki_model_back_template() -> str:
     fields = settings.anki.fields
     return f"""\
-<div class=hanzi>{_anki_field(fields.word)}</div>
-<span style="font-family:SimSun; font-size: 22px; color: #B80000;"></span>
+{_anki_headword()}
 <div class=pinyin>{_anki_field(fields.pinyin)}</div>
 <div class=english>{_anki_field(fields.meaning)}</div>
 <hr>
@@ -794,7 +872,7 @@ def _get_words_from_anki_query(
                 f"AnkiConnect returned an invalid value for field {field_name!r}"
             )
         if field["value"]:
-            words.add(field["value"])
+            words.add(normalize_radicals(field["value"]))
     return words
 
 
@@ -819,11 +897,10 @@ def get_suspended_anki_words() -> set[str]:
 
 
 async def delete_suspended_anki_word(word: str) -> None:
-    word_query = _quote_anki_search_value(f"{settings.anki.fields.word}:{word}")
-    query = (
-        _build_anki_filter_query((settings.anki.deck,), ())
-        + f" is:suspended {word_query}"
-    )
+    # An older note may contain a radical in its Word field. An exact Anki
+    # query would miss it, so compare normalized fields within the suspended set.
+    word = normalize_radicals(word)
+    query = _build_anki_filter_query((settings.anki.deck,), ()) + " is:suspended"
     card_ids = await call_anki_async("findCards", query=query)
     if not card_ids:
         return
@@ -832,7 +909,8 @@ async def delete_suspended_anki_word(word: str) -> None:
         {
             card["note"]
             for card in cards
-            if card["fields"][settings.anki.fields.word]["value"] == word
+            if normalize_radicals(card["fields"][settings.anki.fields.word]["value"])
+            == word
         }
     )
     if note_ids:

@@ -6,6 +6,7 @@ import pickle
 import posixpath
 import shutil
 import uuid
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path, PurePosixPath
@@ -16,7 +17,14 @@ import nh3
 from bs4 import BeautifulSoup
 from ebooklib import epub
 
+from core.characters import count_chinese_characters
 from core.config import settings
+from core.language import (
+    chinese_tag,
+    display_language,
+    first_script_tag,
+    title_language,
+)
 
 UNSAFE_LINK_SCHEMES = {"data", "javascript", "vbscript"}
 
@@ -44,6 +52,7 @@ ALLOWED_EPUB_TAGS = {
     "rp",
     "rt",
     "ruby",
+    "span",
     "strong",
     "sub",
     "sup",
@@ -138,6 +147,9 @@ class Metadata:
     title: str
     authors: list[str]
     identifiers: list[str]
+    language: str | None = None
+    display_language: str = "zh"
+    title_language: str | None = None
 
     def generate_key(self) -> uuid.UUID:
         # Keep IDs stable when unrelated metadata fields are added.
@@ -159,6 +171,7 @@ class ChapterContent:
     text: str
     order: int
     chapter_characters: int
+    language: str | None = None
 
 
 @dataclass
@@ -182,6 +195,20 @@ class Book:
     character_count: int = 0
     cover_image: str | None = None
 
+    def detect_languages(self) -> None:
+        counts = Counter()
+        for chapter in self.spine:
+            chapter_counts = Counter(chapter.text)
+            counts.update(chapter_counts)
+            # Some EPUBs repeat the same incorrect language tag on every chapter.
+            if chapter.language:
+                chapter.language = display_language(chapter_counts, chapter.language)
+        metadata = self.metadata
+        metadata.display_language = display_language(counts, metadata.language or "zh")
+        metadata.title_language = title_language(
+            metadata.title, metadata.display_language
+        )
+
 
 def _process_metadata(ebook):
     title = ebook.get_metadata("DC", "title")
@@ -193,7 +220,9 @@ def _process_metadata(ebook):
 
     identifiers = ebook.get_metadata("DC", "identifier")
     identifiers = [identifier[0] for identifier in identifiers] if identifiers else []
-    return Metadata(title, authors, identifiers)
+    languages = ebook.get_metadata("DC", "language")
+    language = first_script_tag(value for value, _ in languages)
+    return Metadata(title, authors, identifiers, language)
 
 
 def extract_plain_text(soup: BeautifulSoup) -> str:
@@ -376,8 +405,13 @@ def generate_book(path, library_dir) -> Book:
             continue
 
         if item.get_type() == ebooklib.ITEM_DOCUMENT:
-            raw_content = item.get_content().decode("utf-8", errors="ignore")
+            # get_content() rebuilds html and body without their source languages.
+            raw_content = item.content.decode("utf-8", errors="ignore")
             soup = BeautifulSoup(raw_content, "html.parser")
+
+            for element in soup.select(r"[lang], [xml\:lang]"):
+                lang = element.get("lang", element.get("xml:lang"))
+                element["lang"] = chinese_tag(lang) or lang
 
             for img in soup.find_all(["img", "image"]):
                 src = img.get("src") or img.get("xlink:href") or img.get("href")
@@ -409,6 +443,9 @@ def generate_book(path, library_dir) -> Book:
             )
 
             body = soup.find("body")
+            chapter_language = first_script_tag(
+                node.get("lang") for node in (body, soup.html) if node
+            )
             if body:
                 html_fragment = "".join(str(child) for child in body.contents)
             else:
@@ -417,9 +454,7 @@ def generate_book(path, library_dir) -> Book:
             final_html = EPUB_HTML_CLEANER.clean(html_fragment)
             clean_soup = BeautifulSoup(final_html, "html.parser")
             chapter_text = extract_plain_text(clean_soup)
-            chapter_characters = sum(
-                1 for c in chapter_text if "\u4e00" <= c <= "\u9fff"
-            )
+            chapter_characters = count_chinese_characters(chapter_text)
             total_characters += chapter_characters
             chapter_index = spine_indices[normalize_epub_path(item.get_name())]
             chapter = ChapterContent(
@@ -430,6 +465,7 @@ def generate_book(path, library_dir) -> Book:
                 text=chapter_text,
                 order=chapter_index,
                 chapter_characters=chapter_characters,
+                language=chapter_language,
             )
             spine_chapters.append(chapter)
 
@@ -443,6 +479,7 @@ def generate_book(path, library_dir) -> Book:
         cover_image=cover_image_filename,
     )
 
+    processed_book.detect_languages()
     p_path = os.path.join(output_dir, "book.pkl")
     with open(p_path, "wb") as f:
         pickle.dump(processed_book, f)

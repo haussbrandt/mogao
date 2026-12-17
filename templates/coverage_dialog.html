@@ -1,11 +1,14 @@
 <link rel="stylesheet" href="{{ url_for('static', path='shared.css') }}?v=20" />
-<link rel="stylesheet" href="{{ url_for('static', path='coverage.css') }}?v=10" />
+<link rel="stylesheet" href="{{ url_for('static', path='coverage.css') }}?v=11" />
 <dialog id="coverage-dialog" aria-labelledby="coverage-title">
   <div class="coverage-heading">
     <h2 id="coverage-title">Vocabulary</h2>
     <button type="button" id="coverage-close" class="close-btn" aria-label="Close vocabulary coverage">×</button>
   </div>
   <p id="coverage-item-title"></p>
+  {% if videos is defined %}
+  <div id="coverage-scripts" class="coverage-tabs" role="group" aria-label="Subtitle script"></div>
+  {% endif %}
   <div class="coverage-tabs" role="tablist" aria-label="Vocabulary view">
     <button type="button" id="coverage-tab" class="coverage-scope-button" role="tab" aria-selected="true" aria-controls="coverage-panel">Vocabulary coverage</button>
     <button type="button" id="custom-dictionary-tab" class="coverage-scope-button" role="tab" aria-selected="false" aria-controls="custom-dictionary-panel" tabindex="-1">Custom dictionary</button>
@@ -38,7 +41,8 @@
 </dialog>
 {% include "dictionary_dialog.html" %}
 <link rel="stylesheet" href="{{ url_for('static', path='known_words.css') }}?v=4" />
-<script src="{{ url_for('static', path='known_words.js') }}?v=10" defer></script>
-<script src="{{ url_for('static', path='dictionary.js') }}?v=29" defer></script>
-<script src="{{ url_for('static', path='vocabulary_search.js') }}?v=1" defer></script>
-<script src="{{ url_for('static', path='coverage.js') }}?v=23" defer></script>
+{% include "radicals.html" %}
+<script src="{{ url_for('static', path='known_words.js') }}?v=11" defer></script>
+<script src="{{ url_for('static', path='dictionary.js') }}?v=41" defer></script>
+<script src="{{ url_for('static', path='vocabulary_search.js') }}?v=2" defer></script>
+<script src="{{ url_for('static', path='coverage.js') }}?v=28" defer></script>

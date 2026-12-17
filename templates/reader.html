@@ -1,22 +1,16 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>{{ book.metadata.title }} - Mogao</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC&display=swap"
-      rel="stylesheet"
-    />
     <link
       rel="stylesheet"
       href="{{ url_for('static', path='shared.css') }}?v=20"
     />
     <link
       rel="stylesheet"
-      href="{{ url_for('static', path='reader.css') }}?v=13"
+      href="{{ url_for('static', path='reader.css') }}?v=14"
     />
     <!-- Favicons -->
     <link
@@ -40,6 +34,7 @@
       rel="manifest"
       href="{{ url_for('static', path='site.webmanifest') }}"
     />
+    <link rel="stylesheet" href="{{ url_for('static', path='chinese-fonts.css') }}?v=2" />
   </head>
   <body>
     <button id="sidebar-toggle" onclick="toggleSidebar()">☰</button>
@@ -51,11 +46,11 @@
     {% endif %}
     <!-- SIDEBAR -->
     <div id="sidebar">
-      <div class="nav-header">{{ book.metadata.title }}</div>
+      <div class="nav-header"{% if title_language %} lang="{{ title_language }}"{% endif %}>{{ book.metadata.title }}</div>
 
       <!-- Recursive Macro for TOC -->
       {% macro render_toc(items) %}
-      <ul class="toc-list">
+      <ul class="toc-list" lang="{{ language }}">
         {% for item in items %}
         <li class="toc-item">
           {% set is_active = current_chapter.href == item.file_href %}
@@ -78,7 +73,7 @@
     <!-- MAIN CONTENT -->
     <div id="main">
       <div class="content-container">
-        <div class="book-content">{{ current_chapter.content | safe }}</div>
+        <div class="book-content" lang="{{ chapter_language }}">{{ current_chapter.content | safe }}</div>
 
         <div class="chapter-nav">
           {% if prev_idx is not none %}
@@ -136,18 +131,19 @@
       };
     </script>
     <script src="{{ url_for('static', path='navigation.js') }}"></script>
-    <script src="{{ url_for('static', path='progress.js') }}?v=3"></script>
-    <script src="{{ url_for('static', path='textprocessor.js') }}?v=4"></script>
+    <script src="{{ url_for('static', path='textprocessor.js') }}?v=11"></script>
+    <script src="{{ url_for('static', path='progress.js') }}?v=4"></script>
     {% if anki_enabled %}
-      <script src="{{ url_for('static', path='anki.js') }}?v=8"></script>
+      <script src="{{ url_for('static', path='anki.js') }}?v=10"></script>
     {% endif %}
     {% if anki_enabled %}
     <script src="{{ url_for('static', path='stats.js') }}?v=2"></script>
     <link rel="stylesheet" href="{{ url_for('static', path='known_words.css') }}?v=4" />
-    <script src="{{ url_for('static', path='known_words.js') }}?v=10"></script>
+    <script src="{{ url_for('static', path='known_words.js') }}?v=11"></script>
     {% endif %}
-    <script src="{{ url_for('static', path='segmenter.js') }}?v=7"></script>
-    <script src="{{ url_for('static', path='dictionary.js') }}?v=30"></script>
-    <script src="{{ url_for('static', path='reader.js') }}?v=4"></script>
+    {% include "radicals.html" %}
+    <script src="{{ url_for('static', path='segmenter.js') }}?v=12"></script>
+    <script src="{{ url_for('static', path='dictionary.js') }}?v=41"></script>
+    <script src="{{ url_for('static', path='reader.js') }}?v=9"></script>
   </body>
 </html>

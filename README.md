@@ -27,10 +27,9 @@ Try the Chinese EPUB reader and video player in the [Mogao live demo](https://mo
 - ✨ Effortless flashcard enrichment with pinyin, translation and audio
 - 🧩 Automatic i+1 sentence detection with the new word highlighted
 - 📚 Custom dictionary generation per book/video for rare and specific words
+- 🖋️ Support for both Simplified and Traditional characters
 - 📊 Comprehension score calculation based on book/video vocabulary and your known words
 - 📱 Designed for use on phones and tablets
-
-Currently, only Simplified Chinese characters are supported. Traditional Chinese character support will be added in the future.
 
 ## Quickstart
 
@@ -112,8 +111,9 @@ to use different providers.
 
 Mogao includes a ready-to-use popup dictionary based on
 [CC-CEDICT](https://cc-cedict.org/) with frequency data derived from
-[BCC corpus](https://bcc.blcu.edu.cn/) and
-[SUBTLEX-CH](https://doi.org/10.1371/journal.pone.0010729).
+[BCC corpus](https://bcc.blcu.edu.cn/),
+[SUBTLEX-CH](https://doi.org/10.1371/journal.pone.0010729) and Taiwan's
+[NAER general frequency table (通用詞頻表)](https://coct.naer.edu.tw/page.jsp?ID=41).
 
 You can rebuild `static/dict.json` from the latest sources using:
 
@@ -131,6 +131,7 @@ uv run python -m scripts.build_dictionary \
   --cedict path/to/cedict_ts.u8 \
   --without-bcc \
   --without-subtlex \
+  --without-naer \
   --frequency path/to/yomitan-frequency-directory
 ```
 
@@ -151,9 +152,10 @@ can connect. Keep that computer running whenever you want to use Mogao. Use
   `http://127.0.0.1:8123`. Then open its HTTPS address. Tailscale Serve requires
   Tailscale on both devices.
 - **Directly on a local network:** Run `uv run server.py --host 0.0.0.0`.
-  Other devices can then open `http://<host-ip>:8123`. This connection uses
-  unencrypted HTTP, including for Basic Auth credentials; use HTTPS for
-  regular access.
+  Other devices can then open `http://<host-ip>:8123`. On a trusted network,
+  set `secure_cookies = false` under `[server]` in `config.toml` to avoid verifying the password for every file the browser requests.
+  HTTP exposes both credentials and session cookies to anyone who can
+  intercept the traffic. Keep the default `true` when using HTTPS.
 - **On a remote server:** Put Mogao behind an HTTPS reverse proxy such as
   Caddy, forwarding requests to `127.0.0.1:8123`. Configure the server's
   firewall so port `8123` is not publicly accessible.

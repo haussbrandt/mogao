@@ -4,7 +4,8 @@ Mogao reads `config.toml` from the project root when it starts. Copy
 [`config.example.toml`](../config.example.toml) to create it, then edit the
 values for your setup. The quickstart script will do it for you.
 
-Every section and field below must be present, except
+Every section and field below must be present, except the optional
+`[server]` section (including its fields) and
 `[[anki.known_sources]]` and its optional `decks` and `tags` filters. Unknown
 fields are rejected. Use TOML booleans (`true` or `false`), quoted strings,
 positive integers where specified, and arrays of quoted strings for filters.
@@ -45,6 +46,8 @@ not need `word_audio` when audio postprocessing is disabled. It does not need
 `sentence_image` when video is disabled. If you use an existing note type,
 unused names can remain as empty strings in the config.
 
+Take a look at the `ANKI_MODEL_CSS` variable in [`integrations/anki.py`](../integrations/anki.py) to see how Mogao styles the Anki cards to use the correct font if you want to use your own note type.
+
 ### Anki tags
 
 | Field | Type | Description |
@@ -65,6 +68,10 @@ For example:
 decks = ["Mandarin: Vocabulary"]
 tags = ["HSK1", "HSK2"]
 field = "Simplified"
+
+[[anki.known_sources]]
+decks = ["Mandarin: Vocabulary"]
+field = "Traditional"
 ```
 
 | Field | Type | Description |
@@ -131,5 +138,10 @@ from those used for text postprocessing.
 | `dictionary_generation.enabled` | Boolean | Enables supplemental dictionary generation for books and videos. |
 | `dictionary_generation.base_url` | String | OpenAI-compatible API base URL. Mogao appends `/chat/completions` unless it is already present. |
 | `dictionary_generation.llm` | String | Model identifier sent to that API. |
-| `dictionary_generation.chunk_size` | Positive integer | Approximate number of Chinese characters grouped into each book or subtitle request. A single chapter or subtitle line may make a chunk larger. This may need tweaking. From my observations, when it was set too high, the model would skip a lot of vocabulary we would like it to define and when it was set too low, it was picking very common words. |
 | `dictionary_generation.requests_per_minute` | Positive integer | Rate limit for dictionary generation requests, shared across concurrent jobs. This was added, because the API I was using had a pretty low limit of RPM. |
+
+## Server
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `server.secure_cookies` | Boolean | Keep this true (default) for HTTPS. For direct HTTP access on a trusted local network, you can set it to false, so that the browser can reuse the session instead of sending credentials for every request. Default: true |

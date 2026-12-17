@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Books - Mogao</title>
-    <link rel="stylesheet" href="{{ url_for('static', path='library.css') }}?v=1" />
+    <link rel="stylesheet" href="{{ url_for('static', path='library.css') }}?v=2" />
     <!-- Favicons -->
     <link
       rel="apple-touch-icon"
@@ -27,6 +27,7 @@
       rel="manifest"
       href="{{ url_for('static', path='site.webmanifest') }}"
     />
+    <link rel="stylesheet" href="{{ url_for('static', path='chinese-fonts.css') }}?v=2" />
   </head>
   <body data-anki-enabled="{{ anki_enabled | tojson }}">
     <div class="container">
@@ -85,6 +86,11 @@
         data-coverage-kind="books"
         data-sort-save-url="/api/save-sort"
       >
+        {% macro authors(book) -%}
+          {%- for name, language in book.authors -%}
+            <span{% if language %} lang="{{ language }}"{% endif %}>{{ name }}</span>{{ ", " if not loop.last }}
+          {%- endfor -%}
+        {%- endmacro %}
         {% for book in books %}
         <div
           class="book-card"
@@ -116,9 +122,9 @@
               aria-hidden="true"
             >
               <div class="generated-cover-accent"></div>
-              <div class="generated-cover-title">{{ book.title }}</div>
-              {% if book.author %}
-              <div class="generated-cover-author">{{ book.author }}</div>
+              <div class="generated-cover-title"{% if book.title_language %} lang="{{ book.title_language }}"{% endif %}>{{ book.title }}</div>
+              {% if book.authors %}
+              <div class="generated-cover-author">{{ authors(book) }}</div>
               {% endif %}
             </div>
             {% if book.cover_url %}
@@ -129,9 +135,9 @@
             />
             {% endif %}
           </div>
-          <div class="book-title">{{ book.title }}</div>
+          <div class="book-title"{% if book.title_language %} lang="{{ book.title_language }}"{% endif %}>{{ book.title }}</div>
           <div class="book-meta">
-            {{ book.author }}<br />
+            {{ authors(book) }}<br />
             {{ book.chapters }} chapters<br />
             {{"{:,}".format(book.character_count).replace(',', ' ') }}
             characters<br />
@@ -142,7 +148,7 @@
             ') }} mined cards<br />
             {% endif %}
             {% if anki_enabled %}
-            <button type="button" class="coverage-button" data-coverage-id="{{ book.id }}" data-coverage-title="{{ book.title }}" data-dictionary-url="/api/book-dict/{{ book.id }}" title="Vocabulary coverage">{% if book.coverage is not none %}{{ '%.1f' | format(book.coverage) }}% known{% else %}Analysing…{% endif %}</button>
+            <button type="button" class="coverage-button" data-coverage-id="{{ book.id }}" data-language="{{ book.language }}" data-coverage-title="{{ book.title }}" data-dictionary-url="/api/book-dict/{{ book.id }}" title="Vocabulary coverage">{% if book.coverage is not none %}{{ '%.1f' | format(book.coverage) }}% known{% else %}Analysing…{% endif %}</button>
             {% endif %}
           </div>
         </div>

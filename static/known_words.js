@@ -61,7 +61,7 @@
     try {
       const raw = known ? window.localDict?.[word] : null;
       const definition = raw?.e?.length ? {
-        e: raw.e.map((entry) => ({ p: entry.p || "", d: entry.d || [] })),
+        e: raw.e.map(({ p, d, t, s }) => ({ p: p || "", d: d || [], t, s })),
         llm: !!raw.llm,
       } : undefined;
       const response = await fetch("/api/known-words", {
