@@ -151,7 +151,7 @@ function normalizeSentenceWhitespace(text) {
   return text.replace(/\s+/g, " ").trim();
 }
 
-function getSentence(startNode, startOffset) {
+function getSentence(startNode, startOffset, sourceLength = 0) {
 	if (!isReadingTextNode(startNode)) return "";
 
 	const terminators = /[。！？.!?]/;
@@ -206,11 +206,12 @@ function getSentence(startNode, startOffset) {
 		continue;
 	  }
 
-	  let match = textToProcess.match(terminators);
+	  // Skip punctuation inside the matched text, even across inline elements.
+	  const skip = Math.max(0, sourceLength - rightText.length);
+	  const match = textToProcess.slice(skip).match(terminators);
 
 	  if (match) {
-		let termIdx = match.index;
-		let endIdx = termIdx + 1;
+		const endIdx = skip + match.index + 1;
 
 		let chunk = textToProcess.substring(0, endIdx);
 
@@ -242,7 +243,7 @@ function getSentence(startNode, startOffset) {
 	  } else {
 		rightText += textToProcess;
 		textToProcess = "";
-		if (rightText.length > 500) break;
+		if (rightText.length > 500 && rightText.length >= sourceLength) break;
 	  }
 	}
 

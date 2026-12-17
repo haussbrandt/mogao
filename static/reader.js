@@ -83,7 +83,7 @@ bookContent.addEventListener("click", async function (e) {
 
   const { startNode, startOffset, results } = lookup;
   const language = startNode.parentElement.closest("[lang]").lang;
-  currentSentence = getSentence(startNode, startOffset);
+  currentSentence = getSentence(startNode, startOffset, results[0]?.sourceLength);
   resetUI({ keepSpacer: true });
   contentContainer.classList.add("has-popup");
   dictionaryPopupRenderer.start("Searching...");

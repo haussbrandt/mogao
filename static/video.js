@@ -673,7 +673,7 @@ function lookupSubtitle(e) {
   }
 
   const { startNode, startOffset, results } = lookup;
-  currentSentence = getSentence(startNode, startOffset);
+  currentSentence = getSentence(startNode, startOffset, results[0]?.sourceLength);
   resetUI({ keepSpacer: true });
   dictionaryPopupRenderer.start("Searching...");
   popup.classList.add("visible");
