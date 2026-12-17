@@ -15,6 +15,7 @@ from integrations.llm_client import LLMResponseError
 SINGLE_CHUNK_LIMIT = 3000
 CHAPTER_BATCH_LIMIT = 2000
 MAX_CHAPTERS_PER_REQUEST = 8
+MAX_SOURCE_CHARS = 10_000
 TARGET_SIZE = 2500
 OVERLAP = 200
 DEFINITION_BATCH_SIZE = 64
@@ -64,6 +65,23 @@ def chapter_chunks(text: str) -> list[str]:
     return chunks
 
 
+def _bounded_requests(text: str, separator: str = "\n"):
+    """Cap source text after Han-based chunking, including any overlap."""
+    start = 0
+    while len(text) - start > MAX_SOURCE_CHARS:
+        end = start + MAX_SOURCE_CHARS
+        # Prefer a paragraph or cue break in the latter half of the window.
+        boundary = text.rfind(separator, start + MAX_SOURCE_CHARS // 2, end)
+        if boundary != -1:
+            end = boundary + len(separator)
+        if CHINESE_RE.search(text, start, end):
+            yield [text[start:end]]
+        # Keep context when forced to cut through a long line.
+        start = end if boundary != -1 else end - OVERLAP
+    if CHINESE_RE.search(text, start):
+        yield [text[start:]]
+
+
 def book_input(spine) -> list[list[str]]:
     """Keep the original excerpts grouped by request for source-specific examples."""
     chunks = []
@@ -81,13 +99,15 @@ def book_input(spine) -> list[list[str]]:
             continue
         if pending and (
             count + size > CHAPTER_BATCH_LIMIT
+            or sum(map(len, pending)) + len(text) > MAX_SOURCE_CHARS
             or len(pending) == MAX_CHAPTERS_PER_REQUEST
         ):
             chunks.append(pending)
             pending = []
             count = 0
-        if size > SINGLE_CHUNK_LIMIT:
-            chunks.extend([part] for part in chapter_chunks(text))
+        if size > SINGLE_CHUNK_LIMIT or len(text) > MAX_SOURCE_CHARS:
+            for part in chapter_chunks(text):
+                chunks.extend(_bounded_requests(part))
         else:
             pending.append(text)
             count += size
@@ -120,11 +140,11 @@ def subtitle_input(subtitles) -> list[list[str]]:
         # Multiple targets can fall within one unusually long cue.
         if end <= previous or counts[end] == counts[-1]:
             continue
-        chunks.append(["\n\n".join(cues[start:end])])
+        chunks.extend(_bounded_requests("\n\n".join(cues[start:end]), "\n\n"))
         start = max(previous, nearest(max(0, counts[end] - OVERLAP)))
         previous = end
     if cues:
-        chunks.append(["\n\n".join(cues[start:])])
+        chunks.extend(_bounded_requests("\n\n".join(cues[start:]), "\n\n"))
     return chunks
 
 
