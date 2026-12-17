@@ -45,6 +45,8 @@ not need `word_audio` when audio postprocessing is disabled. It does not need
 `sentence_image` when video is disabled. If you use an existing note type,
 unused names can remain as empty strings in the config.
 
+Take a look at the `ANKI_MODEL_CSS` variable in [`integrations/anki.py`](../integrations/anki.py) to see how Mogao styles the Anki cards to use the correct font if you want to use your own note type.
+
 ### Anki tags
 
 | Field | Type | Description |
@@ -65,6 +67,10 @@ For example:
 decks = ["Mandarin: Vocabulary"]
 tags = ["HSK1", "HSK2"]
 field = "Simplified"
+
+[[anki.known_sources]]
+decks = ["Mandarin: Vocabulary"]
+field = "Traditional"
 ```
 
 | Field | Type | Description |
