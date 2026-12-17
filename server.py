@@ -150,6 +150,11 @@ def validate_runtime_requirements() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     validate_runtime_requirements()
+    if not settings.server.secure_cookies:
+        logger.warning(
+            "server.secure_cookies is false. Browsers can send session cookies "
+            "over unencrypted HTTP. Use this only on a trusted local network."
+        )
     if settings.postprocessing.audio.enabled:
         postprocessor.initialize_clients()
     if settings.postprocessing.text.enabled or settings.postprocessing.audio.enabled:

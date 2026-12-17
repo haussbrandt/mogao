@@ -52,3 +52,7 @@ enabled = true
 base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
 llm = "gemini-3.5-flash-lite"
 requests_per_minute = 14
+
+[server]
+# Set to false only for direct HTTP access on a trusted local network.
+secure_cookies = true

@@ -14,6 +14,8 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.types import Receive, Scope, Send
 
+from core.config import settings
+
 logger = logging.getLogger(__name__)
 
 for name in ("MOGAO_ADMIN_USERNAME", "MOGAO_ADMIN_HASH", "MOGAO_SESSION_SECRET"):
@@ -48,17 +50,25 @@ def _verify(signed: str) -> str | None:
         return None
 
 
+def _cookie_mode() -> str:
+    return "1" if settings.server.secure_cookies else "0"
+
+
 def _make_token() -> str:
-    payload = f"{secrets.token_hex(32)}.{int(time.time()) + SESSION_MAX_AGE}"
-    return _sign(payload)
+    expires_at = int(time.time()) + SESSION_MAX_AGE
+    return _sign(f"{secrets.token_hex(32)}.{_cookie_mode()}.{expires_at}")
 
 
 def _token_valid(signed: str) -> bool:
     payload = _verify(signed)
     if not payload:
         return False
-    _, expires_at = payload.rsplit(".", 1)
-    return int(time.time()) < int(expires_at)
+    try:
+        _, mode, expiration = payload.split(".")
+        expires_at = int(expiration)
+    except ValueError:
+        return False
+    return mode == _cookie_mode() and time.time() < expires_at
 
 
 PUBLIC_PATHS = {"/static/site.webmanifest"}
@@ -119,7 +129,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
                         value=_make_token(),
                         max_age=SESSION_MAX_AGE,
                         httponly=True,
-                        secure=True,  # drop to False if testing over plain HTTP
+                        secure=settings.server.secure_cookies,
                         samesite="strict",
                     )
                     return response

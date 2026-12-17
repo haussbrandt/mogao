@@ -4,7 +4,8 @@ Mogao reads `config.toml` from the project root when it starts. Copy
 [`config.example.toml`](../config.example.toml) to create it, then edit the
 values for your setup. The quickstart script will do it for you.
 
-Every section and field below must be present, except
+Every section and field below must be present, except the optional
+`[server]` section (including its fields) and
 `[[anki.known_sources]]` and its optional `decks` and `tags` filters. Unknown
 fields are rejected. Use TOML booleans (`true` or `false`), quoted strings,
 positive integers where specified, and arrays of quoted strings for filters.
@@ -138,3 +139,9 @@ from those used for text postprocessing.
 | `dictionary_generation.base_url` | String | OpenAI-compatible API base URL. Mogao appends `/chat/completions` unless it is already present. |
 | `dictionary_generation.llm` | String | Model identifier sent to that API. |
 | `dictionary_generation.requests_per_minute` | Positive integer | Rate limit for dictionary generation requests, shared across concurrent jobs. This was added, because the API I was using had a pretty low limit of RPM. |
+
+## Server
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `server.secure_cookies` | Boolean | Keep this true (default) for HTTPS. For direct HTTP access on a trusted local network, you can set it to false, so that the browser can reuse the session instead of sending credentials for every request. Default: true |

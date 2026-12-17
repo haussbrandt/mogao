@@ -152,9 +152,10 @@ can connect. Keep that computer running whenever you want to use Mogao. Use
   `http://127.0.0.1:8123`. Then open its HTTPS address. Tailscale Serve requires
   Tailscale on both devices.
 - **Directly on a local network:** Run `uv run server.py --host 0.0.0.0`.
-  Other devices can then open `http://<host-ip>:8123`. This connection uses
-  unencrypted HTTP, including for Basic Auth credentials; use HTTPS for
-  regular access.
+  Other devices can then open `http://<host-ip>:8123`. On a trusted network,
+  set `secure_cookies = false` under `[server]` in `config.toml` to avoid verifying the password for every file the browser requests.
+  HTTP exposes both credentials and session cookies to anyone who can
+  intercept the traffic. Keep the default `true` when using HTTPS.
 - **On a remote server:** Put Mogao behind an HTTPS reverse proxy such as
   Caddy, forwarding requests to `127.0.0.1:8123`. Configure the server's
   firewall so port `8123` is not publicly accessible.
