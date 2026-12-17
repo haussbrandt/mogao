@@ -13,6 +13,7 @@ import threading
 import time
 import urllib.parse
 import uuid
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, Literal
@@ -35,7 +36,7 @@ from core.coverage import (
 )
 from core.dependencies import postprocessor, templates
 from core.known_words import load_local_vocabulary
-from core.language import script_hint, title_language
+from core.language import display_language, script_hint, title_language
 from core.paths import (
     SCRIPTS,
     Script,
@@ -610,23 +611,29 @@ async def remove_subtitles(video_id: UUID, script: Script):
     return {"status": "ok"}
 
 
-def _subtitle_score(path: Path) -> float:
+def _subtitle_seconds(timestamp: str) -> float | None:
+    timestamp = timestamp.strip().replace(",", ".")
+    if not re.fullmatch(r"[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]+", timestamp):
+        return None
+    hours, minutes, seconds = timestamp.split(":")
+    return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+
+
+def _subtitle_characters(path: Path) -> str:
     text = path.read_text(encoding="utf-8-sig")
     cues = []
     for block in re.split(r"\n\s*\n", text.strip()):
         lines = block.splitlines()
         if len(lines) < 3:
             continue
-        times = [t.strip() for t in lines[1].replace(".", ",").split(" --> ")]
-        if (
-            len(times) != 2
-            or not all(re.fullmatch(r"\d{2}:\d{2}:\d{2},\d{3}", t) for t in times)
-            or times[0] >= times[1]
-        ):
+        times = lines[1].split(" --> ")
+        if len(times) != 2:
+            continue
+        start, end = map(_subtitle_seconds, times)
+        if start is None or end is None or start >= end:
             continue
         cues.extend(lines[2:])
-    chars = re.sub(r"<[^>]+>|\s+", "", "".join(cues))
-    return count_chinese_characters(chars) / len(chars) if chars else 0
+    return re.sub(r"<[^>]+>|\s+", "", "".join(cues))
 
 
 def _as_srt(source: Path) -> Path:
@@ -664,6 +671,7 @@ def _as_srt(source: Path) -> Path:
 def select_subtitles(temp_filename: Path) -> dict[Script, tuple[Path, str]]:
     base = temp_filename.with_suffix("")
     best = {}
+    generic_text = ""
     for source in sorted(base.parent.glob(f"{base.name}.*.*")):
         # yt-dlp can keep the output extension (subtitles.mp4.zh-Hans.srt)
         # or replace it (subtitles.zh-Hans.srt), depending on the video format.
@@ -676,15 +684,21 @@ def select_subtitles(temp_filename: Path) -> dict[Script, tuple[Path, str]]:
         script, priority = script_hint(tag)
         try:
             path = _as_srt(source)
-            score = _subtitle_score(path)
+            chars = _subtitle_characters(path)
+            score = count_chinese_characters(chars) / len(chars) if chars else 0
         except Exception:
             logger.warning("Skipping unreadable subtitles %s", source, exc_info=True)
             continue
         if score > 0.5 and (script not in best or (priority, score) > best[script][:2]):
             best[script] = (priority, score, path, tag)
+            if script is None:
+                generic_text = chars
     # A generic tag is a fallback, never evidence of a second script.
     if len(best) == 1 and None in best:
-        best["simplified"] = best.pop(None)
+        # A single distinguishing character could be a variant or a typo.
+        language = display_language(Counter(generic_text), "zh-Hans", min_balance=2)
+        script = "traditional" if language == "zh-Hant" else "simplified"
+        return {script: (best[None][2], language)}
     return {script: best[script][2:] for script in SCRIPTS if script in best}
 
 

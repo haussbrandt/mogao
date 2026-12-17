@@ -66,10 +66,12 @@ def title_language(title: str, fallback: str = "zh") -> str | None:
     return display_language(Counter(title), fallback)
 
 
-def display_language(counts: Counter[str], fallback: str = "zh") -> str:
+def display_language(
+    counts: Counter[str], fallback: str = "zh", *, min_balance: int = 1
+) -> str:
     indicators = _indicators()
     balance = sum(count * indicators.get(char, 0) for char, count in counts.items())
-    if not balance:
+    if abs(balance) < min_balance:
         return fallback
     script = "simplified" if balance > 0 else "traditional"
     if script_hint(fallback)[0] == script:
