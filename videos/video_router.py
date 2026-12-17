@@ -617,7 +617,7 @@ def _subtitle_score(path: Path) -> float:
         lines = block.splitlines()
         if len(lines) < 3:
             continue
-        times = lines[1].replace(".", ",").split(" --> ")
+        times = [t.strip() for t in lines[1].replace(".", ",").split(" --> ")]
         if (
             len(times) != 2
             or not all(re.fullmatch(r"\d{2}:\d{2}:\d{2},\d{3}", t) for t in times)
