@@ -4,6 +4,13 @@ const contentContainer = document.querySelector(".content-container");
 const bookContent = document.querySelector(".book-content");
 const deckWords = new Set(window.MOGAO_CONFIG.deckWords);
 
+// Resolve bare EPUB language tags before font selection and card lookup.
+// Keep Chinese marked as Chinese even inside a foreign-language passage.
+for (const element of bookContent.querySelectorAll('[lang="zh" i]')) {
+  const source = element.parentElement.closest('[lang|="zh" i]');
+  element.lang = source?.lang || bookContent.lang;
+}
+
 let currentHighlightSpans = [];
 let currentSentence = "";
 let isAutoScrolling = false;
