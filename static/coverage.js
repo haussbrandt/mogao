@@ -256,7 +256,7 @@ function initializeCoverage() {
     return itemDictionary;
   }
 
-  async function openLookup(word, pinyin = "") {
+  async function openLookup(word) {
     const request = ++lookupRequest;
     if (!lookup.open) lookup.showModal();
     lookupRenderer ||= createDictionaryPopupRenderer(lookupBody);
@@ -265,7 +265,7 @@ function initializeCoverage() {
       const [, generated] = await Promise.all([loadDictionary(), loadItemDictionary()]);
       if (request !== lookupRequest) return;
       replaceGeneratedDictionaryWords(generated.words);
-      const results = dictionaryResults(word, pinyin);
+      const results = dictionaryResults(word);
       // Keep the known-word action available even for dictionary misses.
       lookupRenderer.show(results.length ? results : [{
         word, entries: [{ pinyin: "", definitions: ["No definition found."] }],
@@ -374,7 +374,7 @@ function initializeCoverage() {
     const reference = event.target.closest(".dictionary-reference");
     if (!reference || !dictionaryEntries.contains(reference)) return;
     event.preventDefault();
-    void openLookup(reference.dataset.dictionaryReference, reference.dataset.referencePinyin);
+    void openLookup(reference.dataset.dictionaryReference);
   });
 
   function svg(tag, attributes, text) {

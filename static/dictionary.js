@@ -6,6 +6,8 @@ const aliases = new Map();
 let segmentationDict = null;
 let updateLongWords = null;
 const generatedWords = new Set();
+// Extra meanings are for lookup only. The base entry still drives segmentation.
+const generatedAlternatives = new Map();
 const LOOKUP_SCROLL_DISMISS_GRACE_MS = 60;
 const LOOKUP_DRAG_SLOP_PX = 6;
 const LOOKUP_FLING_WINDOW_MS = 80;
@@ -380,13 +382,17 @@ function toGeneratedDictionaryEntry(raw) {
   };
 }
 
-function replaceGeneratedDictionaryWords(words = {}) {
+function replaceGeneratedDictionaryWords(words = {}, { fallbackOnly = false } = {}) {
   if (!localDict) return false;
+  generatedAlternatives.clear();
   const incoming = new Map();
   for (const [key, raw] of Object.entries(words || {})) {
     const word = normalizeRadicals(key);
     if (key !== word && Object.hasOwn(words, word)) continue;
-    if (!generatedWords.has(word) && localDict[word]) continue;
+    if (!generatedWords.has(word) && localDict[word]) {
+      if (!fallbackOnly && raw.e?.length) generatedAlternatives.set(word, raw.e.map(lookupEntry));
+      continue;
+    }
     incoming.set(word, toGeneratedDictionaryEntry(raw));
   }
 
@@ -442,6 +448,10 @@ function normalizeReferencePinyin(pinyin) {
   return pinyin.normalize("NFC").replace(/\s+/g, "").toLowerCase();
 }
 
+function lookupEntry({ p = "", d = [], t, s }) {
+  return { pinyin: p, definitions: d, t, s };
+}
+
 function dictionaryResultForWord(word, pinyin = "", pair = {}) {
   word = normalizeRadicals(word);
   if (!localDict) return null;
@@ -449,12 +459,7 @@ function dictionaryResultForWord(word, pinyin = "", pair = {}) {
   if (!word) return null;
   const rawEntry = localDict[word];
 
-  const allEntries = rawEntry.e.map((entry) => ({
-    pinyin: entry.p,
-    definitions: entry.d,
-    t: entry.t,
-    s: entry.s,
-  }));
+  const allEntries = rawEntry.e.map(lookupEntry);
   let entries = allEntries;
   const normalizedPinyin = normalizeReferencePinyin(pinyin);
   if (normalizedPinyin) {
@@ -482,11 +487,25 @@ function dictionaryResultForWord(word, pinyin = "", pair = {}) {
   };
 }
 
-function dictionaryResults(word, pinyin = "", key = comparisonKey(word)) {
+function withGeneratedAlternative(result) {
+  const entries = generatedAlternatives.get(result.word);
+  if (!entries) return [result];
+  return [result, {
+    ...result,
+    llm: true,
+    frequency: null,
+    isAlternative: true,
+    entries,
+    // Only the generated entry's Anki button includes both sources.
+    allEntries: [...entries, ...result.allEntries],
+  }];
+}
+
+function dictionaryResults(word, key = comparisonKey(word)) {
   word = normalizeRadicals(word);
   const forms = spellings(key);
   forms.sort((a, b) => Number(b === word) - Number(a === word));
-  return forms.map(form => dictionaryResultForWord(form, pinyin));
+  return forms.flatMap(form => withGeneratedAlternative(dictionaryResultForWord(form)));
 }
 
 function performLookup(text) {
@@ -499,7 +518,7 @@ function performLookup(text) {
     if (/\s/u.test(char)) continue;
     const key = comparisonKey(source);
     if (localDict[key] || aliases.has(key)) {
-      results.unshift(...dictionaryResults(source, "", key).map(result =>
+      results.unshift(...dictionaryResults(source, key).map(result =>
         ({ ...result, sourceLength: source.length })));
     }
     // A trailing dot and its preceding space may disappear before the next Han.
@@ -581,7 +600,7 @@ function appendReferenceAwareText(parent, definition, currentWord, entry, langua
 
   for (const reference of references) {
     parent.append(definition.slice(cursor, reference.start));
-    reference.targets.forEach(({ word: target, language: lang, ...pair }, index) => {
+    reference.targets.forEach(({ word: target, language: lang }, index) => {
       if (index) parent.append("|");
       if (!interactive || target === currentWord || !hasSpelling(target)) {
         const text = document.createElement("span");
@@ -595,8 +614,6 @@ function appendReferenceAwareText(parent, definition, currentWord, entry, langua
       button.className = "dictionary-reference";
       button.lang = lang;
       button.dataset.dictionaryReference = target;
-      button.dataset.referencePinyin = reference.pinyin;
-      Object.assign(button.dataset, pair);
       button.textContent = target;
       button.setAttribute("aria-label", `Look up ${target}`);
       parent.appendChild(button);
@@ -609,17 +626,22 @@ function appendReferenceAwareText(parent, definition, currentWord, entry, langua
   return references;
 }
 
-function referencePreviews(definition, references, currentWord) {
+function referencePreview(definition, references, currentWord, language) {
   const reference = substitutableReference(definition, references);
-  if (!reference) return [];
-  return reference.targets
-    .filter((target) => target.word !== currentWord)
-    .map((target) => {
-      const result = dictionaryResultForWord(target.word, reference.pinyin, target);
-      if (result) result.language = target.language;
-      return result;
-    })
-    .filter(Boolean);
+  if (!reference) return null;
+
+  // Match the reading script used by chinese-fonts.css. Both links stay clickable.
+  const preferred = /^zh-(Hant|TW|HK|MO)(-|$)/i.test(language) ? "zh-Hant" : "zh-Hans";
+  let fallback = null;
+  for (const target of reference.targets) {
+    if (target.word === currentWord) continue;
+    const result = dictionaryResultForWord(target.word, reference.pinyin, target);
+    if (!result || result.llm) continue;
+    result.language = target.language;
+    if (target.language === preferred) return result;
+    fallback ??= result;
+  }
+  return fallback;
 }
 
 function appendReferencePreview(parent, result) {
@@ -663,9 +685,8 @@ function createDefinitionList(definitions, currentWord, entry, language) {
     const definition = String(definitionValue);
     const item = document.createElement("li");
     const references = appendReferenceAwareText(item, definition, currentWord, entry, language);
-    for (const result of referencePreviews(definition, references, currentWord)) {
-      appendReferencePreview(item, result);
-    }
+    const preview = referencePreview(definition, references, currentWord, language);
+    if (preview) appendReferencePreview(item, preview);
     list.appendChild(item);
   }
   return list;
@@ -679,20 +700,19 @@ function buildEntryDefinitionsHtml(word, entry, language, expand = true) {
     const definition = String(definitionValue);
     const item = document.createElement("li");
     const references = appendReferenceAwareText(item, definition, word, entry, language, false);
-    if (expand) {
-      for (const result of referencePreviews(definition, references, word)) {
-        for (const resolvedEntry of result.entries) {
-          const heading = document.createElement("div");
-          const spelling = document.createElement("span");
-          spelling.lang = result.language;
-          spelling.textContent = result.word;
-          heading.append(spelling, ` [${resolvedEntry.pinyin}]`);
-          item.appendChild(heading);
-          item.insertAdjacentHTML(
-            "beforeend",
-            buildEntryDefinitionsHtml(result.word, resolvedEntry, result.language, false),
-          );
-        }
+    const preview = expand && referencePreview(definition, references, word, language);
+    if (preview) {
+      for (const resolvedEntry of preview.entries) {
+        const heading = document.createElement("div");
+        const spelling = document.createElement("span");
+        spelling.lang = preview.language;
+        spelling.textContent = preview.word;
+        heading.append(spelling, ` [${resolvedEntry.pinyin}]`);
+        item.appendChild(heading);
+        item.insertAdjacentHTML(
+          "beforeend",
+          buildEntryDefinitionsHtml(preview.word, resolvedEntry, preview.language, false),
+        );
       }
     }
     list.appendChild(item);
@@ -804,7 +824,7 @@ function createDictionaryPopupRenderer(container, options = {}) {
           head.appendChild(badge);
         }
 
-        if (index === 0) {
+        if (index === 0 && !item.isAlternative) {
           const knownButton = window.LocalVocabulary?.createButton(item.word);
           if (knownButton) head.appendChild(knownButton);
         }
@@ -854,17 +874,13 @@ function createDictionaryPopupRenderer(container, options = {}) {
     const button = event.target.closest(".dictionary-reference");
     if (!button || !container.contains(button)) return;
 
-    const result = dictionaryResultForWord(
-      button.dataset.dictionaryReference,
-      button.dataset.referencePinyin,
-      button.dataset,
-    );
-    if (!result) return;
+    const results = dictionaryResults(button.dataset.dictionaryReference);
+    if (!results.length) return;
 
     event.preventDefault();
     event.stopPropagation();
     history.push(currentResults);
-    navigate([{ ...result, language: button.lang }]);
+    navigate(results.map(result => ({ ...result, language: button.lang })));
   });
 
   return { start, show, reset };

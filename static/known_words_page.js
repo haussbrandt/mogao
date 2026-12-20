@@ -34,7 +34,8 @@ document.addEventListener("DOMContentLoaded", () => {
         else delete window.localDict[word];
       }
       savedOriginals.clear();
-      replaceGeneratedDictionaryWords(generated.words);
+      // Saved snapshots can be copies of base entries.
+      replaceGeneratedDictionaryWords(generated.words, { fallbackOnly: true });
       for (const word of generated.saved_words || []) {
         const raw = generated.words[word];
         const original = window.localDict[word];
