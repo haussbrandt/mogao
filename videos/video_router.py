@@ -51,11 +51,10 @@ from core.paths import (
     video_tracks,
 )
 from integrations.anki import (
+    add_anki_note,
     anki_sentence,
     call_anki_async,
-    delete_suspended_anki_word,
     get_anki_word_sets,
-    get_suspended_anki_words,
 )
 from integrations.llm_processor import (
     cancel_video_dictionary_job,
@@ -306,9 +305,7 @@ async def create_new_anki_card_from_video(data: NewCardFromVideoRequest):
         "tags": tags,
     }
     try:
-        if data.replace_suspended:
-            await delete_suspended_anki_word(word)
-        await call_anki_async("addNote", note=note)
+        await add_anki_note(note, replace_suspended=data.replace_suspended)
         remember_created_word(word)
         if settings.postprocessing.text.enabled:
             asyncio.create_task(postprocessor.check_and_process())
@@ -1139,12 +1136,11 @@ async def watch_video(request: Request, video_id: UUID):
     seconds_since_start = progress.get("seconds_since_start", 0)
     preferences = load_video_settings()
 
-    deck_words = set()
+    active_words = set()
     suspended_words = set()
     known_words = set()
     if settings.anki.enabled:
-        deck_words, known_words = get_anki_word_sets()
-        suspended_words = get_suspended_anki_words()
+        active_words, suspended_words, known_words = get_anki_word_sets()
 
     return templates.TemplateResponse(
         request,
@@ -1170,7 +1166,7 @@ async def watch_video(request: Request, video_id: UUID):
             },
             "transcript_mode": has_subtitles
             and preferences.get("subtitle_mode") == "transcript",
-            "deck_words": list(deck_words),
+            "active_words": list(active_words),
             "suspended_words": list(suspended_words),
             "known_words": list(known_words),
             "local_vocabulary": load_local_vocabulary()

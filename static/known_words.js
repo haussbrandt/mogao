@@ -2,6 +2,8 @@
   const enabled = window.MOGAO_CONFIG?.ankiEnabled ?? (document.body.dataset.ankiEnabled === "true");
   if (!enabled) return;
   let words = new Set(Object.keys(window.MOGAO_CONFIG?.localKnownWords || {}));
+  let localKeys = new Set([...words].map(comparisonKey));
+  const ankiKeys = new Set((window.MOGAO_CONFIG?.knownWords || []).map(comparisonKey));
   let revision = window.MOGAO_CONFIG?.localKnownRevision ?? -1;
   const channel =
     typeof BroadcastChannel === "function"
@@ -13,6 +15,7 @@
     if (nextRevision === revision) return true;
     revision = nextRevision;
     words = new Set(Object.keys(values));
+    localKeys = new Set([...words].map(comparisonKey));
     if (window.MOGAO_CONFIG) {
       window.MOGAO_CONFIG.localKnownWords = values;
       window.MOGAO_CONFIG.localKnownRevision = revision;
@@ -25,12 +28,9 @@
   }
 
   function updateButton(button) {
-    const known = words.has(button.dataset.localKnownWord);
-    button.hidden =
-      !known &&
-      !!window.MOGAO_CONFIG?.knownWords?.includes(
-        button.dataset.localKnownWord,
-      );
+    const key = comparisonKey(button.dataset.localKnownWord);
+    const known = localKeys.has(key);
+    button.hidden = !known && ankiKeys.has(key);
     button.textContent = known ? "Known" : "Unknown";
     button.title = known ? "Unmark as known" : "Mark as known";
     button.setAttribute("aria-label", `${button.title}: ${button.dataset.localKnownWord}`);
@@ -90,7 +90,14 @@
       event.preventDefault();
       event.stopPropagation();
       const parent = button.closest("dialog, #def-popup") || document.body;
-      void changeWord(word, !words.has(word), button, parent);
+      const key = comparisonKey(word);
+      const saved = [...words].filter(w => comparisonKey(w) === key);
+      if (saved.length > 1) {
+        notice(parent, "Multiple spellings are saved. Forget individual entries on the Known Words page.");
+        return;
+      }
+      if (saved.length && saved[0] !== word && !window.confirm(`Forget the saved spelling ${saved[0]}?`)) return;
+      void changeWord(saved[0] || word, !saved.length, button, parent);
     });
     return button;
   }
@@ -101,7 +108,11 @@
   window.LocalVocabulary = {
     createButton,
     setWords,
-    has: (word) => words.has(word),
+    has: (word) => localKeys.has(comparisonKey(word)),
+    markAnki(word) {
+      ankiKeys.add(comparisonKey(word));
+      document.querySelectorAll("[data-local-known-word]").forEach(updateButton);
+    },
     list: () => [...words],
     setKnown: changeWord,
   };

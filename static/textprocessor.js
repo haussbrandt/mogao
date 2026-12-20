@@ -10,25 +10,9 @@ function isReadingTextNode(node) {
   return !node.parentElement?.closest(LOOKUP_NON_READING_SELECTOR);
 }
 
-function createReadingTextWalker(root) {
-  return document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-    acceptNode(node) {
-      return isReadingTextNode(node)
-        ? NodeFilter.FILTER_ACCEPT
-        : NodeFilter.FILTER_REJECT;
-    },
-  });
-}
-
-function getTreeWalker(startNode) {
-  const walker = createReadingTextWalker(getLookupRoot(startNode));
-  walker.currentNode = startNode;
-  return walker;
-}
-
 const READING_BLOCKS = "p, div, h1, h2, h3, h4, h5, h6, li, blockquote, pre, td, th";
 
-function* readingCharacters(startNode, startOffset) {
+function getTreeWalker(startNode) {
   const root = getLookupRoot(startNode);
   const block = getBlockParent(startNode);
   // Stay within the current block and cue. Expose breaks and nested blocks
@@ -47,13 +31,18 @@ function* readingCharacters(startNode, startOffset) {
     },
   );
   walker.currentNode = startNode;
+  return walker;
+}
+
+function* readingCharacters(startNode, startOffset) {
+  const walker = getTreeWalker(startNode);
   const preformatted = startNode.parentElement.closest("pre");
   let node = startNode;
   let offset = startOffset;
   while (node?.nodeType === Node.TEXT_NODE) {
     for (const char of node.data.slice(offset)) {
       if (preformatted && (char === "\n" || char === "\r")) return;
-      yield char;
+      yield /[\r\n]/.test(char) ? " " : char;
     }
     node = walker.nextNode();
     offset = 0;
@@ -101,156 +90,73 @@ function getBlockParent(node) {
   return node.parentElement.closest(READING_BLOCKS);
 }
 
-function getSentenceSuffix(startNode, startOffset) {
-  const originBlock = getBlockParent(startNode);
-  const lookupRoot = getLookupRoot(startNode);
-  const walker = createReadingTextWalker(lookupRoot);
-  walker.currentNode = startNode;
-
-  let node = startNode;
-  let offset = startOffset;
-  let text = "";
-
-  while (true) {
-    if (offset === node.textContent.length) {
-      const nextNode = walker.nextNode();
-      if (!nextNode || getBlockParent(nextNode) !== originBlock) break;
-      node = nextNode;
-      offset = 0;
-      continue;
-    }
-
-    const char = node.textContent[offset];
+// Include closing punctuation with the preceding sentence. A straight quote
+// closes only when there is an unmatched opening quote earlier in the text.
+function afterSentence(text, offset) {
+  while (offset < text.length) {
+    const char = text[offset];
     if (char === '"' || char === "'") {
-      // Straight quotes can also open the next sentence. Only consume a
-      // closing quote when a matching quote precedes it in this block.
-      const backWalker = createReadingTextWalker(lookupRoot);
-      backWalker.currentNode = node;
-      let previousNode = node;
-      let precedingText = node.textContent.substring(0, offset);
-      let quoteCount = 0;
-      while (previousNode) {
-        quoteCount += precedingText.split(char).length - 1;
-        previousNode = backWalker.previousNode();
-        if (!previousNode || getBlockParent(previousNode) !== originBlock) break;
-        precedingText = previousNode.textContent;
-      }
-      if (quoteCount % 2 === 0) break;
+      const count = text.slice(0, offset).split(char).length - 1;
+      if (count % 2 === 0) break;
     } else if (!/[”’»」』)）】\]\s]/.test(char)) {
       break;
     }
-
-    text += char;
     offset++;
   }
-
-  return { text, node, offset };
-}
-
-function normalizeSentenceWhitespace(text) {
-  return text.replace(/\s+/g, " ").trim();
+  return offset;
 }
 
 function getSentence(startNode, startOffset, sourceLength = 0) {
-	if (!isReadingTextNode(startNode)) return "";
+  if (!isReadingTextNode(startNode)) return "";
 
-	const terminators = /[。！？.!?]/;
-	const originBlock = getBlockParent(startNode);
-	const lookupRoot = getLookupRoot(startNode);
+  // Collect nearby inline text using the same break and ruby rules as lookup.
+  // Walking backwards can enter the last child of a nested block first.
+  const walker = getTreeWalker(startNode);
+  const block = getBlockParent(startNode);
+  const inBlock = node => node?.nodeType === Node.TEXT_NODE && getBlockParent(node) === block;
+  let left = startNode.data.slice(0, startOffset);
+  let right = startNode.data.slice(startOffset);
+  while (left.length <= 200) {
+    const node = walker.previousNode();
+    if (!inBlock(node)) break;
+    left = node.data + left;
+  }
+  walker.currentNode = startNode;
+  while (right.length <= 500 || right.length < sourceLength) {
+    const node = walker.nextNode();
+    if (!inBlock(node)) break;
+    right += node.data;
+  }
 
-	// Walk Backwards (Find Start)
-	let leftText = "";
-	const backWalker = createReadingTextWalker(lookupRoot);
-	backWalker.currentNode = startNode;
+  // Ordinary EPUB line wrapping is whitespace. Preformatted lines are separate.
+  if (!startNode.parentElement.closest("pre")) {
+    left = left.replace(/[\r\n]/g, " ");
+    right = right.replace(/[\r\n]/g, " ");
+  }
+  const breaks = /[\r\n\v\f\x85\u2028\u2029]/;
+  left = left.split(breaks).at(-1);
+  right = right.split(breaks, 1)[0];
 
-	let curr = startNode;
-	let partial = curr.textContent.substring(0, startOffset);
-	let splitIdx = partial.split("").reverse().join("").search(terminators);
+  const text = left + right;
+  const terminators = /[。！？.!?]/g;
+  let start = 0;
+  for (const match of left.matchAll(terminators)) start = match.index + 1;
+  if (start) start = afterSentence(left, start);
 
-	if (splitIdx !== -1) {
-	  const boundaryOffset = partial.length - splitIdx;
-	  const suffix = getSentenceSuffix(curr, boundaryOffset);
-	  leftText = partial.substring(boundaryOffset + suffix.text.length);
-	} else {
-	  leftText = partial;
-	  while ((curr = backWalker.previousNode())) {
-		if (getBlockParent(curr) !== originBlock) break;
+  // Ignore punctuation inside the selected headword. Merge very short sentences.
+  terminators.lastIndex = left.length + sourceLength;
+  let end = text.length;
+  for (const match of text.matchAll(terminators)) {
+    const next = afterSentence(text, match.index + 1);
+    if (text.slice(start, next).trim().length >= 5) {
+      end = next;
+      break;
+    }
+  }
+  return text.slice(start, end).replace(/\s+/g, " ").trim();
+}
 
-		let txt = curr.textContent;
-		let sIdx = txt.split("").reverse().join("").search(terminators);
-		if (sIdx !== -1) {
-		  const boundaryOffset = txt.length - sIdx;
-		  const suffix = getSentenceSuffix(curr, boundaryOffset);
-		  leftText = (txt.substring(boundaryOffset) + leftText).substring(
-		    suffix.text.length,
-		  );
-		  break;
-		} else {
-		  leftText = txt + leftText;
-		}
-		if (leftText.length > 200) break;
-	  }
-	}
-
-	// Walk Forwards (Find End)
-	let rightText = "";
-	const fwdWalker = getTreeWalker(startNode);
-	curr = startNode;
-	let textToProcess = curr.textContent.substring(startOffset);
-
-	while (true) {
-	  if (!textToProcess) {
-		curr = fwdWalker.nextNode();
-		if (!curr || getBlockParent(curr) !== originBlock) break;
-		textToProcess = curr.textContent;
-		continue;
-	  }
-
-	  // Skip punctuation inside the matched text, even across inline elements.
-	  const skip = Math.max(0, sourceLength - rightText.length);
-	  const match = textToProcess.slice(skip).match(terminators);
-
-	  if (match) {
-		const endIdx = skip + match.index + 1;
-
-		let chunk = textToProcess.substring(0, endIdx);
-
-		// Keep closing quotes/spaces on the same side of both boundaries.
-		const boundaryOffset = curr.textContent.length - textToProcess.length + endIdx;
-		const suffix = getSentenceSuffix(curr, boundaryOffset);
-		const peekNode = suffix.node;
-		const peekTxt = peekNode.textContent.substring(suffix.offset);
-		const extraStr = suffix.text;
-
-		let candidateSentence = (
-		  leftText +
-		  rightText +
-		  chunk +
-		  extraStr
-		).trim();
-
-		// Heuristic: If sentence is < 5 chars, merge with next
-		if (candidateSentence.length < 5) {
-		  rightText += chunk + extraStr;
-		  curr = peekNode;
-		  textToProcess = peekTxt;
-		  fwdWalker.currentNode = curr;
-		  continue;
-		} else {
-		  rightText += chunk + extraStr;
-		  break;
-		}
-	  } else {
-		rightText += textToProcess;
-		textToProcess = "";
-		if (rightText.length > 500 && rightText.length >= sourceLength) break;
-	  }
-	}
-
-	return normalizeSentenceWhitespace(leftText + rightText);
-	}
-
-	function highlightRange(startNode, startOffset, length) {
+function highlightRange(startNode, startOffset, length) {
 	const nodesToWrap = [];
 	let charsNeeded = length;
 	const walker = getTreeWalker(startNode);

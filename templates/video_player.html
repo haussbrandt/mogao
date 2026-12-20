@@ -168,6 +168,7 @@
     </div>
   </body>
 
+  {% include "radicals.html" %}
   <!-- prettier-ignore -->
   <script>
     window.MOGAO_CONFIG = {
@@ -179,7 +180,7 @@
       initialPlaybackTime: {{ initial_playback_time | tojson }},
       initialPlaybackRate: {{ initial_playback_rate | tojson }},
       ankiEnabled: {{ anki_enabled | tojson }},
-      deckWords: {{ deck_words | tojson }},
+      activeWords: {{ active_words | tojson }},
       suspendedWords: {{ suspended_words | tojson }},
       knownWords: {{ known_words | tojson }},
       localKnownWords: {{ local_vocabulary.words | tojson }},
@@ -187,18 +188,17 @@
     };
   </script>
 
-  <script src="{{ url_for('static', path='textprocessor.js') }}?v=11"></script>
+  <script src="{{ url_for('static', path='textprocessor.js') }}?v=16"></script>
   {% if anki_enabled %}
-    <script src="{{ url_for('static', path='anki.js') }}?v=10"></script>
+    <script src="{{ url_for('static', path='anki.js') }}?v=15"></script>
   {% endif %}
   {% if anki_enabled %}
   <link rel="stylesheet" href="{{ url_for('static', path='known_words.css') }}?v=4" />
-  <script src="{{ url_for('static', path='known_words.js') }}?v=11"></script>
+  <script src="{{ url_for('static', path='known_words.js') }}?v=15"></script>
   {% endif %}
-  {% include "radicals.html" %}
-  <script src="{{ url_for('static', path='segmenter.js') }}?v=12"></script>
-  <script src="{{ url_for('static', path='dictionary.js') }}?v=41"></script>
+  <script src="{{ url_for('static', path='segmenter.js') }}?v=18"></script>
+  <script src="{{ url_for('static', path='dictionary.js') }}?v=47"></script>
   <script src="{{ url_for('static', path='playback.js') }}?v=8"></script>
   <script src="{{ url_for('static', path='subtitle-playback.js') }}?v=7"></script>
-  <script src="{{ url_for('static', path='video.js') }}?v=27"></script>
+  <script src="{{ url_for('static', path='video.js') }}?v=28"></script>
 </html>

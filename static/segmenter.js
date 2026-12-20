@@ -1,7 +1,6 @@
 const MAX_WORD_LEN = 8;
 const OOV_PENALTY = Math.log(50_001);
 const LENGTH_BONUS = 4;
-const NO_FREQ_KNOWN = 200;
 const NO_FREQ_UNKNOWN = 8000;
 // Math.log can differ by one floating-point bit between JS engines and Python.
 // Treat numerically equal path costs as ties before comparing segment counts.
@@ -46,7 +45,7 @@ function buildKnownSet() {
   return new Set([
     ...window.MOGAO_CONFIG.knownWords,
     ...Object.keys(window.MOGAO_CONFIG.localKnownWords || {}),
-  ]);
+  ].map(comparisonKey));
 }
 
 // The reader populates this during dictionary loading. Standalone callers
@@ -83,8 +82,8 @@ function longWordLengths(dict) {
 }
 
 // DP Segmentation
-function segment(sentence, dict, known, longLengths = longWordLengths(dict)) {
-  sentence = normalizeRadicals(sentence);
+function segment({key: sentence, ranges}, dict, longLengths = longWordLengths(dict)) {
+  let lastGap = 0;
   const chars = [...sentence];
   const n = chars.length;
   // DP costs use code points. Slices and DOM ranges use UTF-16 offsets.
@@ -96,13 +95,15 @@ function segment(sentence, dict, known, longLengths = longWordLengths(dict)) {
   dp[0] = { oov: 0, logRank: 0, segs: 0, words: [] };
 
   for (let i = 1; i <= n; i++) {
+    // Only dictionary matches may cross a skipped gap.
+    if (i > 1 && ranges[i - 1][0] > ranges[i - 2][1]) lastGap = i - 1;
     const extra = longLengths.get(chars[i - 1]);
     const limit = extra ? Math.max(...extra.keys()) : MAX_WORD_LEN;
     for (let j = Math.max(0, i - limit); j < i; j++) {
       const length = i - j;
       if (length > MAX_WORD_LEN && !extra.has(length)) continue;
       const word = sentence.slice(offsets[j], offsets[i]);
-      if (length > MAX_WORD_LEN && !dict[word]) continue;
+      if ((j < lastGap || length > MAX_WORD_LEN) && !dict[word]) continue;
 
       let oovAdd, rankAdd;
       if (isPunct(word)) {
@@ -110,8 +111,7 @@ function segment(sentence, dict, known, longLengths = longWordLengths(dict)) {
         rankAdd = 0;
       } else if (dict[word]) {
         oovAdd = 0;
-        const fallback = known.has(word) ? NO_FREQ_KNOWN : NO_FREQ_UNKNOWN;
-        const rank = dict[word].f ?? fallback;
+        const rank = dict[word].f ?? NO_FREQ_UNKNOWN;
         rankAdd = Math.log(rank + 1) - LENGTH_BONUS * (length - 1);
       } else {
         oovAdd = length;
@@ -143,7 +143,7 @@ function segment(sentence, dict, known, longLengths = longWordLengths(dict)) {
 
 // Classification
 
-const SENTENCE_END_RE = /(?<=[。！？…]+)/u;
+const SENTENCE_END_RE = /(?<=[。！？…\r\n\v\f\x85\u2028\u2029])/u;
 const TEXT_BLOCK_SELECTOR = "p,div,h1,h2,h3,h4,h5,h6,li,blockquote,pre,td,th";
 const ANNOTATION_SELECTOR = ".seg-known,.seg-unknown,.seg-i1,.seg-oov";
 const NON_READING_SELECTOR = "rt,rp,script,style," + ANNOTATION_SELECTOR;
@@ -161,7 +161,7 @@ function classifyWord(word, dict, known) {
  * segments, promote that word to "i1" — a true i+1 target.
  */
 function analyzeSentence(sentence, dict, known, longLengths) {
-  const words = segment(sentence, dict, known, longLengths).map((w) => ({
+  const words = segment(sentence, dict, longLengths).map((w) => ({
     word: w,
     status: classifyWord(w, dict, known),
   }));
@@ -201,15 +201,13 @@ function analyzeText(text, dict, known, nextTokenId, longLengths) {
   let sentenceStart = 0;
 
   for (const sentence of splitSentences(text)) {
-    // Count original UTF-16 positions when a radical maps to a non-BMP word.
-    const source = HAS_RADICAL.test(sentence) ? sentence[Symbol.iterator]() : null;
-    let tokenStart = sentenceStart;
-    for (const { word, status } of analyzeSentence(sentence, dict, known, longLengths)) {
-      let end = tokenStart + word.length;
-      if (source) {
-        end = tokenStart;
-        for (const _ of word) end += source.next().value.length;
-      }
+    const source = comparisonText(sentence);
+    const ranges = source.ranges;
+    let cursor = 0;
+    for (const { word, status } of analyzeSentence(source, dict, known, longLengths)) {
+      const tokenStart = sentenceStart + ranges[cursor][0];
+      cursor += [...word].length;
+      const end = sentenceStart + ranges[cursor - 1][1];
       tokens.push({
         start: tokenStart,
         end,
@@ -217,7 +215,6 @@ function analyzeText(text, dict, known, nextTokenId, longLengths) {
         status,
         id: String(nextTokenId.value++),
       });
-      tokenStart = end;
     }
     sentenceStart += sentence.length;
   }
@@ -226,7 +223,8 @@ function analyzeText(text, dict, known, nextTokenId, longLengths) {
 }
 
 function annotateTextNodes(nodes, dict, known, nextTokenId, longLengths) {
-  const text = nodes.map((node) => node.textContent).join("");
+  const raw = nodes.map((node) => node.textContent).join("");
+  const text = nodes[0].parentElement.closest("pre") ? raw : raw.replace(/[\r\n]/g, " ");
   if (!CHINESE_RE.test(text)) return;
 
   const tokens = analyzeText(text, dict, known, nextTokenId, longLengths);
@@ -296,7 +294,7 @@ function annotateNode(root, dict, known) {
           if (node.matches(NON_READING_SELECTOR)) {
             return NodeFilter.FILTER_REJECT;
           }
-          return node.matches("br,hr")
+          return node.matches("br,hr," + TEXT_BLOCK_SELECTOR)
             ? NodeFilter.FILTER_ACCEPT
             : NodeFilter.FILTER_SKIP;
         }
@@ -312,7 +310,7 @@ function annotateNode(root, dict, known) {
   while (walker.nextNode()) {
     const node = walker.currentNode;
     if (node.nodeType === Node.ELEMENT_NODE) {
-      // Only explicit breaks reach the walker as elements.
+      // Block elements and explicit breaks end the run.
       currentGroup = null;
       continue;
     }
@@ -390,12 +388,12 @@ window.markWordKnown = function (word) {
   if (!word || !_known) return;
 
   window.MOGAO_CONFIG.knownWords.push(word);
-  _known.add(word);
-  window.reannotateWithNewDict(window.localDict);
+  _known.add(comparisonKey(word));
+  window.reannotateWithNewDict(segmentationDict);
 };
 
 window.addEventListener("mogao:known-words-changed", () => {
   if (!_known) return;
   _known = buildKnownSet();
-  window.reannotateWithNewDict(window.localDict);
+  window.reannotateWithNewDict(segmentationDict);
 });

@@ -6,7 +6,6 @@ const popBody = document.getElementById("pop-body");
 const modeToggle = document.getElementById("subtitle-mode-toggle");
 const transcriptPanel = document.getElementById("transcript-panel");
 const transcriptLines = document.getElementById("transcript-lines");
-const deckWords = new Set(window.MOGAO_CONFIG.deckWords);
 const progressSaveInterval = 5000;
 let lastProgressSave = 0;
 

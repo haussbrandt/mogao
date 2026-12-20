@@ -9,7 +9,13 @@ from collections import Counter, defaultdict
 from functools import lru_cache
 
 from core import coverage
-from core.characters import CHINESE_RE, count_chinese_characters, normalize_radicals
+from core.characters import (
+    CHINESE_RE,
+    comparison_key,
+    count_chinese_characters,
+    matching_spans,
+    normalize_radicals,
+)
 from integrations.llm_client import LLMResponseError
 
 SINGLE_CHUNK_LIMIT = 3000
@@ -228,10 +234,19 @@ def extraction_results(data, chapters):
     ]
 
 
+# Keep a single name separator in generated entries, even when the source
+# alternates between a middle dot and a spaced bullet across chapters.
+_NAME_DOT = re.compile(
+    rf"(?<={CHINESE_RE.pattern})[\s\ufeff]*[·•・･][\s\ufeff]*(?={CHINESE_RE.pattern})"
+)
+
+
 def _headword(raw):
-    word = normalize_radicals(raw)
-    # Lookup skips formatting spaces. Keep word separators in foreign names.
-    return ("" if CHINESE_RE.search(word) else " ").join(word.split())
+    # Tabs may appear in a model reply but cannot be saved as known words.
+    word = normalize_radicals(raw.strip().replace("\t", " "))
+    if word.splitlines() != [word]:
+        return ""
+    return _NAME_DOT.sub("·", word)
 
 
 def extract_terms(data, text):
@@ -239,7 +254,7 @@ def extract_terms(data, text):
     if not isinstance(groups, dict):
         raise LLMResponseError("Missing extraction categories")
     # Ignore formatting spaces only within a reading block or subtitle line.
-    compact = "\n".join("".join(line.split()) for line in text.splitlines())
+    source = comparison_key(text)
     terms = {}
     for category in CATEGORIES:
         words = groups.get(category)
@@ -247,8 +262,7 @@ def extract_terms(data, text):
             raise LLMResponseError(f"Invalid extraction category {category}")
         for raw in words:
             word = _headword(raw)
-            source = compact if CHINESE_RE.search(word) else text
-            if word and word in source:
+            if word and comparison_key(word) in source:
                 terms.setdefault(word, category)
     return terms
 
@@ -276,18 +290,14 @@ def contexts(word, text):
     """Expand matches within a single source excerpt, including adjacent dialogue."""
     passages = []
     start = 0
-    pattern = (
-        " *".join(map(re.escape, word)) if CHINESE_RE.search(word) else re.escape(word)
-    )
-    matches = list(re.finditer(pattern, text))
+    matches = list(matching_spans(text, word))
     if not matches:
         return []
-    for match in (matches[0], matches[-1]):
-        pos = match.start()
+    for pos, end in (matches[0], matches[-1]):
         if pos < start:
             break
         left = max(start, pos - CONTEXT_RADIUS)
-        right = min(len(text), match.end() + CONTEXT_RADIUS)
+        right = min(len(text), end + CONTEXT_RADIUS)
         # Bound expansions even for prose without punctuation.
         while (
             left > max(start, pos - 2 * CONTEXT_RADIUS)
@@ -426,20 +436,19 @@ def definitions(data, words):
     for row in raw:
         if not isinstance(row, dict) or not isinstance(row.get("word"), str):
             continue
-        word = _headword(row["word"])
+        spelling = word = _headword(row["word"])
         if word not in words:
-            continue
+            key = comparison_key(word)
+            matches = [w for w in words if comparison_key(w) == key]
+            if len(matches) != 1:
+                continue
+            word = matches[0]
         entry = {
             k: v.strip()
             for k, v in row.items()
             if k in _ENTRY["properties"] and isinstance(v, str)
         }
         entry["word"] = word
-        # A reply may copy the spacing of an example instead of the request.
-        if CHINESE_RE.search(word):
-            for key in ("simplified", "traditional"):
-                if key in entry:
-                    entry[key] = "".join(entry[key].split())
         syllables = row.get("pinyin")
         entry["pinyin"] = (
             [s.strip() for s in syllables if not s.isspace()]
@@ -447,7 +456,26 @@ def definitions(data, words):
             and all(isinstance(s, str) for s in syllables)
             else []
         )
-        result.setdefault(word, entry)
+        # Positional validation needs separators as requested, even when
+        # the reply omitted them. Never guess which of two spellings was meant.
+        if CHINESE_RE.search(word):
+            aligned = [c if c.isspace() or c in "·•・･" else None for c in word]
+            if len(entry["pinyin"]) == len(word):
+                for i, char in enumerate(word):
+                    if char == "·" and entry["pinyin"][i] == "-":
+                        entry["pinyin"][i] = "·"
+            for field in ("simplified", "traditional", "pinyin"):
+                if field not in entry:
+                    continue
+                parts = [
+                    c for c in entry[field] if not c.isspace() and c not in "·•・･"
+                ]
+                if len(parts) == aligned.count(None):
+                    it = iter(parts)
+                    values = [c or next(it) for c in aligned]
+                    entry[field] = values if field == "pinyin" else "".join(values)
+        if spelling == word or word not in result:
+            result[word] = entry
     return result
 
 

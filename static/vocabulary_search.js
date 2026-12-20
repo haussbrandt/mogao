@@ -1,7 +1,7 @@
 // Index only the user's words; dictionary entries are shared with lookup.
 function createVocabularySearch() {
   const cache = new Map();
-  const normalize = (text) => normalizeRadicals(text).toLowerCase().normalize("NFKD").replace(/\p{M}/gu, "");
+  const normalize = (text) => comparisonKey(text).toLowerCase().normalize("NFKD").replace(/\p{M}/gu, "");
   const tokens = (text) => text.match(/[\p{L}\p{N}]+/gu) || [];
   const pinyin = (text) => normalize(text).replace(/u:|v/g, "u").replace(/[1-5\s'’\-]/g, "");
 

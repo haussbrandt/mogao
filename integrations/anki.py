@@ -3,12 +3,10 @@ import base64
 import json
 import logging
 import os
-import re
 import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterator
 from functools import lru_cache
 from html import escape, unescape
 
@@ -17,7 +15,8 @@ import requests
 from elevenlabs.client import ElevenLabs
 
 from core import coverage
-from core.characters import normalize_radicals
+from core.characters import RADICAL_EQUIVALENTS, comparison_key, normalize_radicals
+from core.characters import matching_spans as find_word_spans
 from core.config import AnkiKnownSource, settings
 from core.language import chinese_tag, script_hint
 from core.paths import named_temp_path
@@ -97,30 +96,6 @@ u {
   text-decoration-thickness: 3px;
 }
 """
-
-
-# ECMAScript \s in performLookup includes FEFF and excludes Python-only controls.
-_LOOKUP_SPACE = r"[\t-\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]"
-
-
-def find_word_spans(sentence: str, word: str) -> Iterator[tuple[int, int]]:
-    """Match lookup's literal, collapsed and compact forms in source coordinates."""
-    if not word:
-        return
-    word = normalize_radicals(word)
-    parts = re.split(_LOOKUP_SPACE + "+", word)
-    if len(parts) == 1:
-        # A compact headword can omit formatting spaces anywhere inside it.
-        pattern = (_LOOKUP_SPACE + "*").join(map(re.escape, word))
-    elif all(parts):
-        # A space in the headword still requires a gap in the source.
-        pattern = (_LOOKUP_SPACE + "+").join(map(re.escape, parts))
-    else:
-        pattern = re.escape(word)
-
-    # Radical normalization is one-to-one, so offsets apply to the original.
-    for match in re.finditer(pattern, normalize_radicals(sentence)):
-        yield match.span()
 
 
 def underline_word(sentence: str, word: str) -> str:
@@ -839,20 +814,17 @@ def _known_source_query(
     return _build_anki_filter_query(source_decks, source.tags)
 
 
-def _get_words_from_anki_query(
-    query: str, field_name: str, source_description: str
-) -> set[str]:
+def _word_cards(query: str, field_name: str, source_description: str):
     card_ids = _get_anki_result("findCards", query=query)
     if not isinstance(card_ids, list):
         raise RuntimeError("AnkiConnect returned an invalid card list")
     if not card_ids:
-        return set()
+        return
 
     cards = _get_anki_result("cardsInfo", cards=card_ids)
-    if not isinstance(cards, list):
-        raise RuntimeError("AnkiConnect returned invalid card information")
+    if not isinstance(cards, list) or len(cards) != len(card_ids):
+        raise ValueError("AnkiConnect returned incomplete card information")
 
-    words = set()
     for card in cards:
         fields = card.get("fields") if isinstance(card, dict) else None
         if not isinstance(fields, dict):
@@ -872,8 +844,13 @@ def _get_words_from_anki_query(
                 f"AnkiConnect returned an invalid value for field {field_name!r}"
             )
         if field["value"]:
-            words.add(normalize_radicals(field["value"]))
-    return words
+            yield normalize_radicals(field["value"]), card
+
+
+def _get_words_from_anki_query(
+    query: str, field_name: str, source_description: str
+) -> set[str]:
+    return {word for word, _ in _word_cards(query, field_name, source_description)}
 
 
 def _validate_anki_known_sources(deck_names: list[str]) -> None:
@@ -889,36 +866,75 @@ def _validate_anki_known_sources(deck_names: list[str]) -> None:
         )
 
 
-def get_suspended_anki_words() -> set[str]:
-    query = _build_anki_filter_query((settings.anki.deck,), ()) + " is:suspended"
-    return _get_words_from_anki_query(
-        query, settings.anki.fields.word, "suspended cards in the destination deck"
+# Serialize the check and write across tabs, even if a request is cancelled
+# while the worker is waiting for AnkiConnect.
+_note_lock = threading.Lock()
+
+
+async def add_anki_note(note: dict, *, replace_suspended: bool = False) -> None:
+    await asyncio.to_thread(_add_anki_note, note, replace_suspended)
+
+
+def _suspended_note(query: str, word: str):
+    """Only replace one exact spelling, with all siblings in the suspended set."""
+    cards = {
+        card["cardId"]: card
+        for spelling, card in _word_cards(
+            query + " is:suspended", settings.anki.fields.word, "the destination deck"
+        )
+        if spelling == word
+    }
+    notes = {card["note"] for card in cards.values()}
+    if len(notes) != 1:
+        raise RuntimeError("Expected one suspended note for the selected spelling")
+    original = notes.pop()
+    # deleteNotes also deletes siblings that are active or in other decks.
+    siblings = _get_anki_result("findCards", query=f"nid:{original}")
+    if not isinstance(siblings, list) or set(siblings) != cards.keys():
+        raise RuntimeError("Cannot confirm that all sibling cards can be replaced")
+    return original, {
+        cid: (card["deckName"], card["fields"], card.get("tags"))
+        for cid, card in cards.items()
+    }
+
+
+def _add_anki_note(note: dict, replace_suspended: bool) -> None:
+    field = settings.anki.fields.word
+    word = normalize_radicals(note["fields"][field])
+    key = comparison_key(word)
+    if not key.strip():
+        raise ValueError("Missing Anki headword")
+
+    # Narrow the search without losing old radical spellings. Anki's * allows
+    # gaps and _ matches one character. Always verify the actual field below.
+    pattern = "*".join(
+        c if c.isalnum() and c not in RADICAL_EQUIVALENTS else "_" for c in key
     )
+    deck = _build_anki_filter_query((settings.anki.deck,), ())
+    query = deck + " " + _quote_anki_search_value(f"{field}:{pattern}")
+    with _note_lock:
+        check = query + " -is:suspended" if replace_suspended else query
+        if any(
+            comparison_key(value) == key
+            for value, _ in _word_cards(check, field, "the destination deck")
+        ):
+            raise RuntimeError("An Anki note already exists for this word")
+        snapshot = _suspended_note(query, word) if replace_suspended else None
+        if snapshot:
+            note = {**note, "options": {"allowDuplicate": True}}
+
+        created = _get_anki_result("addNote", note=note)
+        if type(created) is not int or created <= 0:
+            raise RuntimeError("Anki did not confirm a new note")
+        if snapshot:
+            original, _ = snapshot
+            if created == original or _suspended_note(query, word) != snapshot:
+                raise RuntimeError("Suspended note changed during replacement")
+            _get_anki_result("deleteNotes", notes=[original])
 
 
-async def delete_suspended_anki_word(word: str) -> None:
-    # An older note may contain a radical in its Word field. An exact Anki
-    # query would miss it, so compare normalized fields within the suspended set.
-    word = normalize_radicals(word)
-    query = _build_anki_filter_query((settings.anki.deck,), ()) + " is:suspended"
-    card_ids = await call_anki_async("findCards", query=query)
-    if not card_ids:
-        return
-    cards = await call_anki_async("cardsInfo", cards=card_ids)
-    note_ids = sorted(
-        {
-            card["note"]
-            for card in cards
-            if normalize_radicals(card["fields"][settings.anki.fields.word]["value"])
-            == word
-        }
-    )
-    if note_ids:
-        await call_anki_async("deleteNotes", notes=note_ids)
-
-
-def get_anki_word_sets(*, sync: bool = True) -> tuple[set[str], set[str]]:
-    """Return words in Mogao's destination deck and all words considered known."""
+def get_anki_word_sets(*, sync: bool = True) -> tuple[set[str], set[str], set[str]]:
+    """Return active and suspended destination words, plus all known words."""
     revision = coverage.anki_revision()
     if sync:
         _get_anki_result("sync", request_timeout=None)
@@ -929,12 +945,14 @@ def get_anki_word_sets(*, sync: bool = True) -> tuple[set[str], set[str]]:
     existing_decks = set(deck_names)
 
     deck_query = _build_anki_filter_query((settings.anki.deck,), ())
-    deck_words = _get_words_from_anki_query(
-        deck_query,
-        settings.anki.fields.word,
-        f"the destination deck {settings.anki.deck!r}",
+    description = f"the destination deck {settings.anki.deck!r}"
+    active = _get_words_from_anki_query(
+        deck_query + " -is:suspended", settings.anki.fields.word, description
     )
-    known_words = set(deck_words)
+    suspended = _get_words_from_anki_query(
+        deck_query + " is:suspended", settings.anki.fields.word, description
+    )
+    known_words = active | suspended
 
     for source in settings.anki.known_sources:
         query = _known_source_query(source, existing_decks)
@@ -949,7 +967,7 @@ def get_anki_word_sets(*, sync: bool = True) -> tuple[set[str], set[str]]:
         )
 
     coverage.remember_anki_words(known_words, expected_revision=revision)
-    return deck_words, known_words
+    return active, suspended, known_words
 
 
 def get_all_words_from_anki_deck(deck_name: str, field_name: str) -> set[str]:

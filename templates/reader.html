@@ -109,6 +109,7 @@
 
     <div id="char-progress"></div>
 
+    {% include "radicals.html" %}
     <!-- prettier-ignore -->
     <script>
       window.MOGAO_CONFIG = {
@@ -117,7 +118,7 @@
         chapterIndex: {{ chapter_index }},
         initialScroll: {{ initial_scroll_percentage }},
         ankiEnabled: {{ anki_enabled | tojson }},
-        deckWords: {{ deck_words | tojson }},
+        activeWords: {{ active_words | tojson }},
         suspendedWords: {{ suspended_words | tojson }},
         knownWords: {{ known_words | tojson }},
         localKnownWords: {{ local_vocabulary.words | tojson }},
@@ -131,19 +132,18 @@
       };
     </script>
     <script src="{{ url_for('static', path='navigation.js') }}"></script>
-    <script src="{{ url_for('static', path='textprocessor.js') }}?v=11"></script>
+    <script src="{{ url_for('static', path='textprocessor.js') }}?v=16"></script>
     <script src="{{ url_for('static', path='progress.js') }}?v=4"></script>
     {% if anki_enabled %}
-      <script src="{{ url_for('static', path='anki.js') }}?v=10"></script>
+      <script src="{{ url_for('static', path='anki.js') }}?v=15"></script>
     {% endif %}
     {% if anki_enabled %}
     <script src="{{ url_for('static', path='stats.js') }}?v=2"></script>
     <link rel="stylesheet" href="{{ url_for('static', path='known_words.css') }}?v=4" />
-    <script src="{{ url_for('static', path='known_words.js') }}?v=11"></script>
+    <script src="{{ url_for('static', path='known_words.js') }}?v=15"></script>
     {% endif %}
-    {% include "radicals.html" %}
-    <script src="{{ url_for('static', path='segmenter.js') }}?v=12"></script>
-    <script src="{{ url_for('static', path='dictionary.js') }}?v=41"></script>
-    <script src="{{ url_for('static', path='reader.js') }}?v=9"></script>
+    <script src="{{ url_for('static', path='segmenter.js') }}?v=18"></script>
+    <script src="{{ url_for('static', path='dictionary.js') }}?v=47"></script>
+    <script src="{{ url_for('static', path='reader.js') }}?v=10"></script>
   </body>
 </html>

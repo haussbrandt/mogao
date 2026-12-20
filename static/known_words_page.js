@@ -39,7 +39,7 @@ document.addEventListener("DOMContentLoaded", () => {
         const raw = generated.words[word];
         const original = window.localDict[word];
         savedOriginals.set(word, original);
-        window.localDict[word] = { ...raw, f: original?.f, llm: !!raw.llm };
+        window.localDict[word] = { ...original, ...raw, f: original?.f, llm: !!raw.llm };
       }
       dictionaryLoaded = true;
     }).catch((error) => {
@@ -110,7 +110,8 @@ document.addEventListener("DOMContentLoaded", () => {
     try {
       await loadKnownDictionary();
       if (request !== lookupRequest) return;
-      renderer.show([dictionaryResultForWord(word) || {
+      const results = dictionaryResults(word);
+      renderer.show(results.length ? results : [{
         word, entries: [{ pinyin: "", definitions: ["No definition found."] }],
       }]);
     } catch {

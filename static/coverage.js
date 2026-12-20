@@ -265,9 +265,9 @@ function initializeCoverage() {
       const [, generated] = await Promise.all([loadDictionary(), loadItemDictionary()]);
       if (request !== lookupRequest) return;
       replaceGeneratedDictionaryWords(generated.words);
-      const result = dictionaryResultForWord(word, pinyin);
+      const results = dictionaryResults(word, pinyin);
       // Keep the known-word action available even for dictionary misses.
-      lookupRenderer.show([result || {
+      lookupRenderer.show(results.length ? results : [{
         word, entries: [{ pinyin: "", definitions: ["No definition found."] }],
       }], selectedButton.dataset.language);
     } catch (error) {

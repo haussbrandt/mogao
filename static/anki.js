@@ -1,10 +1,14 @@
+const activeAnkiKeys = new Set(window.MOGAO_CONFIG.activeWords.map(comparisonKey));
 const suspendedAnkiWords = new Set(window.MOGAO_CONFIG.suspendedWords ?? []);
+const suspendedAnkiKeys = new Set([...suspendedAnkiWords].map(comparisonKey));
+const pending = new Set();
 
 window.configureAnkiButton = function (button, word) {
-  const suspended = suspendedAnkiWords.has(word);
-  button.disabled = deckWords.has(word) && !suspended;
+  const key = comparisonKey(word);
+  const active = activeAnkiKeys.has(key);
+  const suspended = !active && suspendedAnkiWords.has(word);
+  button.disabled = pending.has(key) || active || (suspendedAnkiKeys.has(key) && !suspended);
   button.classList.toggle("anki-btn-suspended", suspended);
-  button.dataset.replaceSuspended = String(suspended);
   if (suspended) {
     button.innerHTML = `<svg width="17" height="17" viewBox="0 0 24 24"
       fill="none" stroke="currentColor" stroke-width="2.8"
@@ -22,78 +26,43 @@ window.configureAnkiButton = function (button, word) {
   button.title = label;
 };
 
-window.addToAnki = function (btn, id) {
-  const word = btn.getAttribute("data-word");
-  const replaceSuspended = btn.dataset.replaceSuspended === "true";
-  const pinyin = btn.getAttribute("data-pinyin");
-  const definitionsHTML = decodeURIComponent(
-    escape(atob(btn.getAttribute("data-defs"))),
-  );
+async function submitCard(btn, url, fields) {
+  const { word, language, pinyin, defs } = btn.dataset;
+  const key = comparisonKey(word);
+  if (btn.disabled || pending.has(key)) return;
+  pending.add(key);
+  btn.disabled = true;
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Mogao-Request": "1" },
+      body: JSON.stringify({
+        ...fields, word, language, pinyin,
+        definitions: decodeURIComponent(escape(atob(defs))),
+        replace_suspended: suspendedAnkiWords.has(word),
+      }),
+    });
+    if (!response.ok) throw new Error("Anki request failed");
+    activeAnkiKeys.add(key);
+    window.LocalVocabulary?.markAnki(word);
+    window.markWordKnown?.(word);
+  } catch (error) {
+    console.error("Failed to send to Anki:", error);
+    window.alert("Could not confirm the card was saved. Check Anki before retrying.");
+  } finally {
+    pending.delete(key);
+    for (const button of document.querySelectorAll(".anki-btn")) {
+      if (comparisonKey(button.dataset.word) === key) window.configureAnkiButton(button, button.dataset.word);
+    }
+  }
+}
 
-  // Update ALL buttons in the popup for this specific word
-  const allMatchingButtons = [...document.querySelectorAll(".anki-btn")].filter(
-    (button) => button.dataset.word === word,
-  );
-  allMatchingButtons.forEach((b) => {
-    b.classList.remove("anki-btn-suspended");
-    b.dataset.replaceSuspended = "false";
-    b.textContent = "✓";
-    b.disabled = true;
-  });
-  suspendedAnkiWords.delete(word);
-  deckWords.add(word);
-  window.markWordKnown?.(word);
-  fetch("/api/new-card", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-Mogao-Request": "1" },
-    body: JSON.stringify({
-      book_id: id,
-      word: word,
-      language: btn.dataset.language,
-      replace_suspended: replaceSuspended,
-      pinyin: pinyin,
-      sentence: currentSentence,
-      definitions: definitionsHTML,
-    }),
-  }).catch((err) => console.error("Failed to send to Anki:", err));
-};
+window.addToAnki = (btn, id) =>
+  submitCard(btn, "/api/new-card", { book_id: id, sentence: currentSentence });
 
-// TODO: Refactor
 window.addToAnkiFromVideo = function (btn, id) {
-  const subs = JSON.parse(btn.getAttribute("data-segmentedsubs"));
-  const word = btn.getAttribute("data-word");
-  const replaceSuspended = btn.dataset.replaceSuspended === "true";
-  const pinyin = btn.getAttribute("data-pinyin");
-  const definitionsHTML = decodeURIComponent(
-    escape(atob(btn.getAttribute("data-defs"))),
-  );
-
-  // Update ALL buttons in the popup for this specific word
-  const allMatchingButtons = [...document.querySelectorAll(".anki-btn")].filter(
-    (button) => button.dataset.word === word,
-  );
-  allMatchingButtons.forEach((b) => {
-    b.classList.remove("anki-btn-suspended");
-    b.dataset.replaceSuspended = "false";
-    b.textContent = "✓";
-    b.disabled = true;
+  const { text, start, end } = JSON.parse(btn.dataset.segmentedsubs);
+  return submitCard(btn, window.MOGAO_CONFIG.videoBasePath + "/api/new-card-from-video", {
+    book_id: id, sentence: text.trim(), start, end,
   });
-  suspendedAnkiWords.delete(word);
-  deckWords.add(word);
-  window.markWordKnown?.(word);
-  fetch(`${window.MOGAO_CONFIG.videoBasePath}/api/new-card-from-video`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-Mogao-Request": "1" },
-    body: JSON.stringify({
-      book_id: id,
-      word: word,
-      language: btn.dataset.language,
-      replace_suspended: replaceSuspended,
-      pinyin: pinyin,
-      sentence: normalizeSentenceWhitespace(subs.text),
-      definitions: definitionsHTML,
-      start: subs.start,
-      end: subs.end,
-    }),
-  }).catch((err) => console.error("Failed to send to Anki:", err));
 };

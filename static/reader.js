@@ -2,7 +2,6 @@ const popup = document.getElementById("def-popup");
 const popBody = document.getElementById("pop-body");
 const contentContainer = document.querySelector(".content-container");
 const bookContent = document.querySelector(".book-content");
-const deckWords = new Set(window.MOGAO_CONFIG.deckWords);
 
 // Resolve bare EPUB language tags before font selection and card lookup.
 // Keep Chinese marked as Chinese even inside a foreign-language passage.

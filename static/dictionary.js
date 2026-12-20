@@ -1,7 +1,10 @@
 let localDict = null;
 // DOM Range offsets and result lengths both use UTF-16 code units.
 let maxHeadwordLength = 0;
-let updateSegmentationIndex = null;
+// Only spellings that differ from their key need a separate lookup.
+const aliases = new Map();
+let segmentationDict = null;
+let updateLongWords = null;
 const generatedWords = new Set();
 const LOOKUP_SCROLL_DISMISS_GRACE_MS = 60;
 const LOOKUP_DRAG_SLOP_PX = 6;
@@ -280,6 +283,49 @@ const GENERATED_DICTIONARY_POLL_INTERVAL_MS = 30_000;
 const CEDICT_REFERENCE_PATTERN =
   /([^\s()[\]{}"'“”‘’<>《》〈〉「」『』【】,;:]+)\[([^\]]+)\]/gu;
 
+function spellings(key) {
+  const forms = [...(aliases.get(key) || [])];
+  if (localDict[key]) forms.push(key);
+  return forms;
+}
+
+function hasSpelling(word) {
+  const key = comparisonKey(word);
+  return !!localDict?.[key] || aliases.has(key);
+}
+
+// Generated words participate only when no base spelling exists.
+function segmentationRank(entry) {
+  return entry.llm ? Infinity : (entry.f ?? 8000);
+}
+
+function indexSpelling(word, delta = 1) {
+  const key = comparisonKey(word);
+  maxHeadwordLength = Math.max(maxHeadwordLength, key.length);
+  // Count each spelling once, even if several share a key.
+  if (delta) updateLongWords?.(key, delta);
+  if (key !== word) {
+    const forms = aliases.get(key) || new Set();
+    if (delta < 0) forms.delete(word);
+    else forms.add(word);
+    if (forms.size) aliases.set(key, forms);
+    else aliases.delete(key);
+  }
+  if (!segmentationDict) return;
+  if (!aliases.has(key)) {
+    if (delta < 0) delete segmentationDict[key];
+    return;
+  }
+
+  // Match coverage.py. Prefer base entries over generated spellings.
+  let best = localDict[key];
+  for (const form of aliases.get(key)) {
+    const entry = localDict[form];
+    if (!best || segmentationRank(entry) < segmentationRank(best)) best = entry;
+  }
+  segmentationDict[key] = best;
+}
+
 function loadDictionary() {
   if (window.dictionaryReady) return window.dictionaryReady;
   window.dictionaryReady = fetch("/static/dict.json?v=6")
@@ -291,9 +337,11 @@ function loadDictionary() {
       // Every spelling, including "__proto__", must be an ordinary key.
       localDict = Object.setPrototypeOf(data, null);
       const content = document.querySelector(".book-content");
-      updateSegmentationIndex = content && window.MOGAO_CONFIG?.ankiEnabled
-        ? createLongWordIndex(localDict)
-        : null;
+      if (content && window.MOGAO_CONFIG?.ankiEnabled) {
+        // Ordinary keys resolve directly in localDict. Only aliases need overrides.
+        segmentationDict = Object.create(localDict);
+        updateLongWords = createLongWordIndex(segmentationDict);
+      }
       for (const key of Object.keys(data)) {
         const word = normalizeRadicals(key);
         if (word !== key) {
@@ -302,13 +350,12 @@ function loadDictionary() {
           delete data[key];
           if (duplicate) continue;
         }
-        updateSegmentationIndex?.(word);
-        maxHeadwordLength = Math.max(maxHeadwordLength, word.length);
+        indexSpelling(word);
       }
       window.localDict = localDict;
       console.log("Dictionary loaded");
-      if (updateSegmentationIndex) {
-        annotateBookContent(localDict, buildKnownSet());
+      if (segmentationDict) {
+        annotateBookContent(segmentationDict, buildKnownSet());
         initStatsButton(content);
       }
     })
@@ -333,31 +380,32 @@ function toGeneratedDictionaryEntry(raw) {
   };
 }
 
-function mergeGeneratedDictionaryWords(words) {
-  if (!localDict || !words) return 0;
-
-  let added = 0;
-  for (const [key, raw] of Object.entries(words)) {
+function replaceGeneratedDictionaryWords(words = {}) {
+  if (!localDict) return false;
+  const incoming = new Map();
+  for (const [key, raw] of Object.entries(words || {})) {
     const word = normalizeRadicals(key);
     if (key !== word && Object.hasOwn(words, word)) continue;
-    if (!Object.hasOwn(localDict, word)) {
-      localDict[word] = toGeneratedDictionaryEntry(raw);
-      maxHeadwordLength = Math.max(maxHeadwordLength, word.length);
-      updateSegmentationIndex?.(word);
-      generatedWords.add(word);
-      added++;
-    }
+    if (!generatedWords.has(word) && localDict[word]) continue;
+    incoming.set(word, toGeneratedDictionaryEntry(raw));
   }
-  return added;
-}
 
-function replaceGeneratedDictionaryWords(words) {
+  let changed = false;
   for (const word of generatedWords) {
-    updateSegmentationIndex?.(word, -1);
+    if (incoming.has(word)) continue;
     delete localDict[word];
+    indexSpelling(word, -1);
+    generatedWords.delete(word);
+    changed = true;
   }
-  generatedWords.clear();
-  mergeGeneratedDictionaryWords(words);
+  for (const [word, entry] of incoming) {
+    if (JSON.stringify(localDict[word]?.e) === JSON.stringify(entry.e)) continue;
+    localDict[word] = entry;
+    indexSpelling(word, generatedWords.has(word) ? 0 : 1);
+    generatedWords.add(word);
+    changed = true;
+  }
+  return changed;
 }
 
 // Each caller owns its entries. A video can be polling two scripts at once.
@@ -379,8 +427,7 @@ if (document.querySelector(".book-content") || window.MOGAO_CONFIG?.generatedDic
     const url = window.MOGAO_CONFIG?.generatedDictionaryUrl;
     if (!url) return;
     return loadGeneratedDictionary(url, words => {
-      const added = mergeGeneratedDictionaryWords(words);
-      if (added > 0) window.reannotateWithNewDict?.(localDict);
+      if (replaceGeneratedDictionaryWords(words)) window.reannotateWithNewDict?.(segmentationDict);
     });
   }).catch(error => console.warn("[dictionary] loading failed", error));
 }
@@ -397,9 +444,10 @@ function normalizeReferencePinyin(pinyin) {
 
 function dictionaryResultForWord(word, pinyin = "", pair = {}) {
   word = normalizeRadicals(word);
-  if (!localDict || !Object.hasOwn(localDict, word)) return null;
+  if (!localDict) return null;
+  if (!localDict[word]) word = spellings(comparisonKey(word))[0];
+  if (!word) return null;
   const rawEntry = localDict[word];
-  if (!rawEntry) return null;
 
   const allEntries = rawEntry.e.map((entry) => ({
     pinyin: entry.p,
@@ -434,37 +482,30 @@ function dictionaryResultForWord(word, pinyin = "", pair = {}) {
   };
 }
 
+function dictionaryResults(word, pinyin = "", key = comparisonKey(word)) {
+  word = normalizeRadicals(word);
+  const forms = spellings(key);
+  forms.sort((a, b) => Number(b === word) - Number(a === word));
+  return forms.map(form => dictionaryResultForWord(form, pinyin));
+}
+
 function performLookup(text) {
   if (!localDict) return [];
-
   const results = [];
-  let literal = "";
-  let collapsed = "";
-  let compact = "";
-  let sourceLength = 0;
-
-  for (const sourceChar of text) {
-    sourceLength += sourceChar.length;
-    const char = normalizeRadicals(sourceChar);
-    if (sourceLength <= maxHeadwordLength) literal += char;
-    if (/\s/.test(char)) {
-      if (!collapsed.endsWith(" ")) collapsed += " ";
-      continue;
+  let source = "";
+  for (const char of text) {
+    if (/[\r\n\v\f\x85\u2028\u2029]/u.test(char)) break;
+    source += char;
+    if (/\s/u.test(char)) continue;
+    const key = comparisonKey(source);
+    if (localDict[key] || aliases.has(key)) {
+      results.unshift(...dictionaryResults(source, "", key).map(result =>
+        ({ ...result, sourceLength: source.length })));
     }
-
-    compact += char;
-    collapsed += char;
-    // Match the source as written, with collapsed spaces, or without spaces.
-    // Reversing puts longer spans first and exact spellings first on ties.
-    const candidates = new Set([compact, collapsed]);
-    if (sourceLength <= maxHeadwordLength) candidates.add(literal);
-    for (const word of candidates) {
-      const result = dictionaryResultForWord(word);
-      if (result) results.push({ ...result, sourceLength });
-    }
-    if (compact.length >= maxHeadwordLength) break;
+    // A trailing dot and its preceding space may disappear before the next Han.
+    if (key.replace(/ ?[·•・･]$/u, "").length >= maxHeadwordLength) break;
   }
-  return results.reverse();
+  return results;
 }
 
 // A "t" field gives the Traditional counterpart of a Simplified headword.
@@ -502,7 +543,7 @@ function referenceTargets(traditional, simplified, entry, currentWord) {
   const preferred = entry.t ? targets[1] : entry.s ? targets[0] : null;
   // Keep the original pair visible for shared senses, self-references and
   // missing headwords. The other spelling can still be a usable link.
-  if (!preferred || preferred.word === currentWord || !localDict?.[preferred.word]) {
+  if (!preferred || preferred.word === currentWord || !hasSpelling(preferred.word)) {
     return targets;
   }
   return [preferred];
@@ -542,7 +583,7 @@ function appendReferenceAwareText(parent, definition, currentWord, entry, langua
     parent.append(definition.slice(cursor, reference.start));
     reference.targets.forEach(({ word: target, language: lang, ...pair }, index) => {
       if (index) parent.append("|");
-      if (!interactive || target === currentWord || !localDict?.[target]) {
+      if (!interactive || target === currentWord || !hasSpelling(target)) {
         const text = document.createElement("span");
         text.lang = lang;
         text.textContent = target;

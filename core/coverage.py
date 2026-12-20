@@ -1,6 +1,6 @@
 """Persistent vocabulary statistics for texts and live learner coverage.
 
-Segmentation mirrors static/segmenter.js with an empty known-word set. Keep the
+Segmentation mirrors static/segmenter.js independently of known words. Keep the
 parity test when changing either implementation; bump VOCABULARY_STATS_VERSION
 if word boundaries, extraction, or classification rules change.
 """
@@ -30,7 +30,12 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
 from core import known_words
-from core.characters import CHINESE_RE, normalize_radicals, normalize_word_keys
+from core.characters import (
+    CHINESE_RE,
+    comparison_key,
+    comparison_text,
+    normalize_word_keys,
+)
 from core.config import settings
 from core.paths import (
     TrackId,
@@ -54,7 +59,7 @@ _library_sync = threading.Event()
 _syncing = False
 _running = False
 _anki_revision = 0
-VOCABULARY_STATS_VERSION = 6
+VOCABULARY_STATS_VERSION = 9
 WINDOW_SIZE = 1000
 BASE_DICTIONARY = Path(__file__).resolve().parent.parent / "static" / "dict.json"
 VOCABULARY_STATS_FILENAME = "coverage.json"
@@ -97,6 +102,29 @@ def compositionally_known(word: str, known: set[str]) -> bool:
     return False
 
 
+def _rank(entry):
+    return 8000 if entry.get("f") is None else entry["f"]
+
+
+def segmentation_index(entries: dict) -> dict:
+    """Keep the best-ranked original spelling for each comparison key."""
+    index = {}
+    for word, entry in entries.items():
+        key = comparison_key(word)
+        if key not in index or _rank(entry) < _rank(index[key]):
+            index[key] = entry if key == word else {**entry, "display": word}
+    return index
+
+
+def with_generated_words(base: dict, words) -> dict:
+    if not words:
+        return base
+    dictionary = base.copy()
+    for word in words:
+        dictionary.setdefault(comparison_key(word), {"f": 100, "display": word})
+    return dictionary
+
+
 def long_word_lengths(dictionary: dict) -> dict[str, set[int]]:
     """Only try longer dictionary candidates with a matching final character."""
     lengths = {}
@@ -109,12 +137,16 @@ def long_word_lengths(dictionary: dict) -> dict[str, set[int]]:
 def segment(sentence: str, dictionary: dict, long_lengths=None) -> list[str]:
     if long_lengths is None:
         long_lengths = long_word_lengths(dictionary)
-    sentence = normalize_radicals(sentence)
+    sentence, ranges = comparison_text(sentence)
+    last_gap = 0
     n = len(sentence)
     scores = [None] * (n + 1)
     previous = [None] * (n + 1)
     scores[0] = (0, 0.0, 0)
     for i in range(1, n + 1):
+        # Only dictionary matches may cross a skipped gap.
+        if ranges and i > 1 and ranges[i - 1][0] > ranges[i - 2][1]:
+            last_gap = i - 1
         extra = long_lengths.get(sentence[i - 1], ())
         starts = range(max(0, i - MAX_WORD_LEN), i)
         if extra:
@@ -123,13 +155,12 @@ def segment(sentence: str, dictionary: dict, long_lengths=None) -> list[str]:
             )
         for j in starts:
             word = sentence[j:i]
-            if i - j > MAX_WORD_LEN and word not in dictionary:
+            if (j < last_gap or i - j > MAX_WORD_LEN) and word not in dictionary:
                 continue
             if is_punct(word):
                 oov, rank = 0, 0
             elif word in dictionary:
-                frequency = dictionary[word].get("f")
-                frequency = 8000 if frequency is None else frequency
+                frequency = _rank(dictionary[word])
                 oov, rank = 0, math.log(frequency + 1) - 4 * (i - j - 1)
             else:
                 oov, rank = i - j, OOV_PENALTY * (i - j)
@@ -161,7 +192,11 @@ def html_blocks(html: str) -> list[str]:
     groups = []
     previous_block = None
     for node in soup.descendants:
-        if isinstance(node, Tag) and node.name not in {"br", "hr"}:
+        if (
+            isinstance(node, Tag)
+            and node.name not in BLOCKS
+            and node.name not in {"br", "hr"}
+        ):
             continue
         if isinstance(node, Comment) or any(p.name in EXCLUDED for p in node.parents):
             continue
@@ -180,7 +215,7 @@ def html_blocks(html: str) -> list[str]:
             groups[-1].append(first)
             groups.extend([line] for line in rest)
         else:
-            groups[-1].append(str(node))
+            groups[-1].append(re.sub(r"[\r\n]", " ", str(node)))
     return ["".join(group) for group in groups]
 
 
@@ -226,6 +261,11 @@ def build_vocabulary_stats(
         windows.append(dict(current))
     return {
         "counts": dict(counts),
+        "display": {
+            word: dictionary[word]["display"]
+            for word in counts
+            if "display" in dictionary.get(word, {})
+        },
         "windows": windows,
         "markers": markers,
         "oov": sorted(oov),
@@ -234,8 +274,13 @@ def build_vocabulary_stats(
     }
 
 
+def known_word_keys(anki_words, local_words) -> set[str]:
+    return {comparison_key(w) for words in (anki_words, local_words) for w in words}
+
+
 def score_vocabulary_stats(vocabulary_stats: dict, known: set[str]) -> dict:
-    """Score every section directly into the shared word-table format."""
+    """Score every section against the learner's set of comparison keys."""
+    display = vocabulary_stats.get("display", {})
     oov = set(vocabulary_stats["oov"])
     counts = vocabulary_stats["counts"]
     unknown = sorted(
@@ -267,7 +312,7 @@ def score_vocabulary_stats(vocabulary_stats: dict, known: set[str]) -> dict:
     result = {
         "status": "ready" if vocabulary_stats["total"] else "empty",
         **score(counts),
-        "vocabulary": [[word, int(word in oov)] for word in unknown],
+        "vocabulary": [[display.get(word, word), int(word in oov)] for word in unknown],
         "windows": [],
         "markers": vocabulary_stats["markers"],
         "window_size": vocabulary_stats["window_size"],
@@ -300,8 +345,9 @@ def file_signature(path: Path):
 
 
 @lru_cache(maxsize=1)
-def load_base_dictionary(signature: tuple):
-    return normalize_word_keys(json.loads(BASE_DICTIONARY.read_text(encoding="utf-8")))
+def load_base_dictionary(signature: tuple, *, segmentation=False):
+    data = normalize_word_keys(json.loads(BASE_DICTIONARY.read_text(encoding="utf-8")))
+    return segmentation_index(data) if segmentation else data
 
 
 def _input_signature(source: Path, generated: Path) -> list:
@@ -380,10 +426,8 @@ def _build_or_load_vocabulary_stats(
         return vocabulary_stats, "ready"
     if not build:
         return None, "analysing"
-    dictionary = dict(load_base_dictionary(tuple(before[4])))
-    # Match dictionary.js: generated entries do not replace base entries.
-    for word in state.get("words", {}):
-        dictionary.setdefault(normalize_radicals(word), {"f": 100})
+    base = load_base_dictionary(tuple(before[4]), segmentation=True)
+    dictionary = with_generated_words(base, state.get("words", {}))
     if kind == "books":
         with source.open("rb") as file:
             book = pickle.load(file)
@@ -678,7 +722,7 @@ def update_results() -> list[tuple[str, str]]:
         state = _load()
         if state["anki"] is None:
             return []
-        known = set(map(normalize_radicals, state["anki"])) | set(local["words"])
+        known = known_word_keys(state["anki"], local["words"])
         previous = dict(state["items"])
     entries = {}
     missing_analysis = []
@@ -699,12 +743,13 @@ def update_results() -> list[tuple[str, str]]:
             stats, status = ensure_vocabulary_stats(kind, item_id, build=False)
             if status == "analysing":
                 missing_analysis.append((kind, item_id))
+            dependencies = _dependencies(stats) if stats else []
+            relevant = known.intersection(dependencies)
             detail = (
-                score_vocabulary_stats(stats, known) if stats else {"status": status}
+                score_vocabulary_stats(stats, relevant) if stats else {"status": status}
             )
             revision = str(uuid4())
             detail["revision"] = revision
-            dependencies = _dependencies(stats) if stats else []
             summary = {
                 k: v
                 for k, v in detail.items()
@@ -713,7 +758,7 @@ def update_results() -> list[tuple[str, str]]:
             entry = {
                 "summary": summary,
                 "dependencies": dependencies,
-                "known": sorted(known.intersection(dependencies)),
+                "known": sorted(relevant),
                 # Pending analysis must be revisited when its worker finishes.
                 "signature": signature if stats else None,
             }
