@@ -1,3 +1,4 @@
+const DICTIONARY_URL = document.currentScript.dataset.dictionaryUrl;
 let localDict = null;
 // DOM Range offsets and result lengths both use UTF-16 code units.
 let maxHeadwordLength = 0;
@@ -328,72 +329,167 @@ function indexSpelling(word, delta = 1) {
   segmentationDict[key] = best;
 }
 
+// MGO1 layout: scripts/browser_dictionary.py. All offsets are little-endian.
+// Keep the original buffer alive and decode only the senses requested by the UI.
+function openDictionary(buffer) {
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let cursor = 0;
+  function take(Type, count) {
+    const view = new Type(buffer, cursor, count);
+    cursor += view.byteLength;
+    return view;
+  }
+
+  if (decoder.decode(take(Uint8Array, 4)) !== "MGO1") {
+    throw new Error("Unsupported dictionary format.");
+  }
+  const [metadataSize, count, suffixUnits] = take(Uint32Array, 3);
+  const { maxLength, special } = JSON.parse(decoder.decode(take(Uint8Array, metadataSize)));
+  cursor = Math.ceil(cursor / 4) * 4;
+  const starts = take(Uint32Array, 65537);
+  const positions = take(Uint32Array, count + 1);
+  const ranks = take(Uint32Array, count);
+  const offsets = take(Uint32Array, count + 1);
+  const suffixes = take(Uint16Array, suffixUnits);
+  const senses = new Uint8Array(buffer, cursor);
+
+  // Convert the two length tables to offsets in place (UTF-16 units and bytes).
+  for (let i = 1; i <= count; i++) {
+    positions[i] += positions[i - 1];
+    offsets[i] += offsets[i - 1];
+  }
+  if (starts[65536] !== count || positions[count] !== suffixUnits ||
+      offsets[count] !== senses.length || !Array.isArray(special) ||
+      !Number.isSafeInteger(maxLength)) {
+    throw new Error("Invalid dictionary index.");
+  }
+
+  function compareSuffix(index, word) {
+    const start = positions[index];
+    const length = positions[index + 1] - start;
+    const common = Math.min(length, word.length - 1);
+    for (let i = 0; i < common; i++) {
+      const diff = suffixes[start + i] - word.charCodeAt(i + 1);
+      if (diff) return diff;
+    }
+    return length - (word.length - 1);
+  }
+
+  function find(word) {
+    const first = word.charCodeAt(0);
+    let lo = starts[first];
+    let hi = starts[first + 1];
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      const diff = compareSuffix(mid, word);
+      if (diff === 0) return mid;
+      if (diff < 0) lo = mid + 1;
+      else hi = mid;
+    }
+    return -1;
+  }
+
+  // Existing consumers read dict[word] synchronously. Only materialize hits.
+  // Generated entries and saved overrides are ordinary writable properties,
+  // even for "__proto__". Enumerating this object only sees materialized words.
+  const entries = new Proxy(Object.create(null), {
+    get(cache, word) {
+      if (Object.hasOwn(cache, word)) return cache[word];
+      if (typeof word !== "string" || !word) return undefined;
+      const index = find(word);
+      if (index < 0) return undefined;
+      const entry = {
+        f: ranks[index] || null,
+        get e() {
+          const bytes = senses.subarray(offsets[index], offsets[index + 1]);
+          const value = JSON.parse(decoder.decode(bytes));
+          Object.defineProperty(entry, "e", { value, enumerable: true });
+          return value;
+        },
+      };
+      cache[word] = entry;
+      return entry;
+    },
+  });
+  return { entries, maxLength, special };
+}
+
+async function fetchBaseDictionary() {
+  const response = await fetch(DICTIONARY_URL);
+  if (!response.ok) throw new Error("Could not load dictionary.");
+  return openDictionary(await response.arrayBuffer());
+}
+
+async function initializeDictionary() {
+  const base = fetchBaseDictionary();
+  const url = window.MOGAO_CONFIG?.generatedDictionaryUrl;
+  let initialWords;
+  // Include early book words in the first pass, but never wait for them.
+  if (url) {
+    loadGeneratedDictionary(url, words => {
+      if (!localDict) initialWords = words;
+      else if (replaceGeneratedDictionaryWords(words)) {
+        window.reannotateWithNewDict?.(segmentationDict);
+      }
+    }).catch(error => console.warn("[dictionary] book dictionary unavailable", error));
+  }
+
+  const { entries, maxLength, special } = await base;
+  localDict = window.localDict = entries;
+  maxHeadwordLength = maxLength;
+  const content = document.querySelector(".book-content");
+  if (content && window.MOGAO_CONFIG?.ankiEnabled) {
+    segmentationDict = Object.create(localDict);
+    updateLongWords = createLongWordIndex(segmentationDict);
+  }
+  for (const word of special) indexSpelling(word);
+  if (initialWords) replaceGeneratedDictionaryWords(initialWords);
+  if (segmentationDict) {
+    await annotateBookContent(segmentationDict, buildKnownSet());
+    initStatsButton(content);
+  }
+}
+
 function loadDictionary() {
-  if (window.dictionaryReady) return window.dictionaryReady;
-  window.dictionaryReady = fetch("/static/dict.json?v=6")
-    .then((r) => {
-      if (!r.ok) throw new Error("Could not load dictionary.");
-      return r.json();
-    })
-    .then((data) => {
-      // Every spelling, including "__proto__", must be an ordinary key.
-      localDict = Object.setPrototypeOf(data, null);
-      const content = document.querySelector(".book-content");
-      if (content && window.MOGAO_CONFIG?.ankiEnabled) {
-        // Ordinary keys resolve directly in localDict. Only aliases need overrides.
-        segmentationDict = Object.create(localDict);
-        updateLongWords = createLongWordIndex(segmentationDict);
-      }
-      for (const key of Object.keys(data)) {
-        const word = normalizeRadicals(key);
-        if (word !== key) {
-          const duplicate = Object.hasOwn(data, word);
-          if (!duplicate) data[word] = data[key];
-          delete data[key];
-          if (duplicate) continue;
-        }
-        indexSpelling(word);
-      }
-      window.localDict = localDict;
-      console.log("Dictionary loaded");
-      if (segmentationDict) {
-        annotateBookContent(segmentationDict, buildKnownSet());
-        initStatsButton(content);
-      }
-    })
-    .catch((err) => {
-      console.error("Failed to load dictionary", err);
+  if (!window.dictionaryReady) {
+    window.dictionaryReady = initializeDictionary().catch(error => {
       window.dictionaryReady = null;
-      throw err;
+      throw error;
     });
+  }
   return window.dictionaryReady;
 }
 
 function toGeneratedDictionaryEntry(raw) {
-  return {
-    f: 100,
-    e: (raw.e || []).map((entry) => ({
-      p: entry.p || "",
-      d: entry.d || [],
-      t: entry.t,
-      s: entry.s,
-    })),
-    llm: true,
-  };
+  if (!Array.isArray(raw?.e)) return null;
+  const senses = [];
+  for (const sense of raw.e) {
+    const { p = "", d, t, s } = sense ?? {};
+    if (typeof p !== "string" || !Array.isArray(d) || !d.length) continue;
+    if (!d.every(definition => typeof definition === "string")) continue;
+    senses.push({
+      p, d,
+      t: typeof t === "string" ? t : undefined,
+      s: typeof s === "string" ? s : undefined,
+    });
+  }
+  return senses.length ? { f: 100, e: senses, llm: true } : null;
 }
 
 function replaceGeneratedDictionaryWords(words = {}, { fallbackOnly = false } = {}) {
-  if (!localDict) return false;
+  if (!localDict || !words || typeof words !== "object" || Array.isArray(words)) return false;
   generatedAlternatives.clear();
   const incoming = new Map();
-  for (const [key, raw] of Object.entries(words || {})) {
+  for (const [key, raw] of Object.entries(words)) {
     const word = normalizeRadicals(key);
-    if (key !== word && Object.hasOwn(words, word)) continue;
+    if (!word || (key !== word && Object.hasOwn(words, word))) continue;
+    const entry = toGeneratedDictionaryEntry(raw);
+    if (!entry) continue;
     if (!generatedWords.has(word) && localDict[word]) {
-      if (!fallbackOnly && raw.e?.length) generatedAlternatives.set(word, raw.e.map(lookupEntry));
+      if (!fallbackOnly) generatedAlternatives.set(word, entry.e.map(lookupEntry));
       continue;
     }
-    incoming.set(word, toGeneratedDictionaryEntry(raw));
+    incoming.set(word, entry);
   }
 
   let changed = false;
@@ -429,13 +525,7 @@ async function loadGeneratedDictionary(url, applyWords) {
 }
 
 if (document.querySelector(".book-content") || window.MOGAO_CONFIG?.generatedDictionaryUrl) {
-  loadDictionary().then(() => {
-    const url = window.MOGAO_CONFIG?.generatedDictionaryUrl;
-    if (!url) return;
-    return loadGeneratedDictionary(url, words => {
-      if (replaceGeneratedDictionaryWords(words)) window.reannotateWithNewDict?.(segmentationDict);
-    });
-  }).catch(error => console.warn("[dictionary] loading failed", error));
+  loadDictionary().catch(error => console.warn("[dictionary] loading failed", error));
 }
 
 function formatDictionaryFrequency(frequency) {

@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import TypedDict
 
 from core.logging_config import configure_logging
+from scripts.browser_dictionary import pack_dictionary
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUTPUT = PROJECT_ROOT / "static" / "dict.json"
@@ -537,19 +538,14 @@ def build_output(
     return output
 
 
-def save_output(output: dict[str, dict[str, object]], destination: Path) -> None:
+def _write_file(destination: Path, payload: bytes) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     file_descriptor, temporary_name = tempfile.mkstemp(
         dir=destination.parent, prefix=f".{destination.name}.", suffix=".tmp"
     )
     try:
-        with os.fdopen(file_descriptor, "w", encoding="utf-8") as output_file:
-            json.dump(
-                output,
-                output_file,
-                ensure_ascii=False,
-                separators=(",", ":"),
-            )
+        with os.fdopen(file_descriptor, "wb") as output_file:
+            output_file.write(payload)
         os.replace(temporary_name, destination)
     except BaseException:
         try:
@@ -557,12 +553,17 @@ def save_output(output: dict[str, dict[str, object]], destination: Path) -> None
         except FileNotFoundError:
             pass
         raise
-    logger.info(
-        "Saved %d terms to %s (%.1f MB)",
-        len(output),
-        destination,
-        destination.stat().st_size / (1024 * 1024),
-    )
+    logger.info("Saved %s (%.1f MB)", destination, len(payload) / (1024 * 1024))
+
+
+def save_output(output: dict, destination: Path, *, binary_only: bool = False) -> None:
+    binary = gzip.compress(pack_dictionary(output), compresslevel=6, mtime=0)
+    if not binary_only:
+        _write_file(
+            destination,
+            json.dumps(output, ensure_ascii=False, separators=(",", ":")).encode(),
+        )
+    _write_file(destination.with_suffix(".bin.gz"), binary)
 
 
 def parse_args() -> argparse.Namespace:
@@ -619,6 +620,11 @@ def parse_args() -> argparse.Namespace:
         help=("add a Yomitan term-meta JSON file, directory, or ZIP; may be repeated"),
     )
     parser.add_argument(
+        "--binary-only",
+        action="store_true",
+        help="rebuild the browser .bin.gz from the existing output JSON without downloading sources",
+    )
+    parser.add_argument(
         "--output",
         type=Path,
         default=DEFAULT_OUTPUT,
@@ -629,6 +635,10 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
+    if args.binary_only:
+        output = json.loads(args.output.read_text(encoding="utf-8"))
+        save_output(output, args.output.resolve(), binary_only=True)
+        return
     dictionary = load_dictionary(args.cedict)
     simplified_terms = {
         entry["simplified"] for entries in dictionary.values() for entry in entries

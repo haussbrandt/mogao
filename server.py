@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 from contextlib import asynccontextmanager
+from pathlib import Path
 from uuid import UUID
 
 from dotenv import load_dotenv
@@ -33,6 +34,7 @@ from books.library import (
     save_settings,
 )
 from core.characters import CHINESE_RE, normalize_radicals
+from core.compression import precompressed_response
 from core.config import settings
 from core.coverage import (
     manage_coverage_jobs,
@@ -184,6 +186,27 @@ if settings.video.enabled:
         name="static",
     )
     app.include_router(video_router.router)
+
+
+BROWSER_DICTIONARY = Path(__file__).with_name("static") / "dict.bin.gz"
+
+
+def dictionary_url() -> str:
+    return f"/api/dictionary?v={BROWSER_DICTIONARY.stat().st_mtime_ns}"
+
+
+templates.env.globals["dictionary_url"] = dictionary_url
+
+
+@app.get("/api/dictionary")
+def browser_dictionary(request: Request, v: str):
+    with BROWSER_DICTIONARY.open("rb") as file:
+        # A rebuild between rendering the page and fetching its dictionary
+        # must not cache the replacement under the old URL.
+        current = v == str(os.fstat(file.fileno()).st_mtime_ns)
+        return precompressed_response(
+            request, file.read(), "application/octet-stream", current=current
+        )
 
 
 class ProgressRequest(BaseModel):

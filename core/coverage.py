@@ -27,7 +27,7 @@ from weakref import WeakValueDictionary
 
 from bs4 import BeautifulSoup, Comment, Tag
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse
 
 from core import known_words
 from core.characters import (
@@ -36,6 +36,7 @@ from core.characters import (
     comparison_text,
     normalize_word_keys,
 )
+from core.compression import precompressed_response
 from core.config import settings
 from core.paths import (
     TrackId,
@@ -902,22 +903,7 @@ def item_coverage(
         return JSONResponse(
             {"status": "analysing"}, headers={"Cache-Control": "no-store"}
         )
-    headers = {
-        "Cache-Control": "private, max-age=31536000, immutable"
-        if current
-        else "no-store",
-        "Vary": "Accept-Encoding",
-    }
-    accepted = re.search(
-        r"(?:^|,)\s*gzip\s*(?:;\s*q=(0(?:\.\d+)?|1(?:\.0+)?))?\s*(?:,|$)",
-        request.headers.get("accept-encoding", ""),
-        re.IGNORECASE,
-    )
-    if accepted and float(accepted.group(1) or "1") > 0:
-        headers["Content-Encoding"] = "gzip"
-    else:
-        payload = gzip.decompress(payload)
-    return Response(payload, media_type="application/json", headers=headers)
+    return precompressed_response(request, payload, "application/json", current=current)
 
 
 def main():

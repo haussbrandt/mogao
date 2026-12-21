@@ -115,16 +115,17 @@ Mogao includes a ready-to-use popup dictionary based on
 [SUBTLEX-CH](https://doi.org/10.1371/journal.pone.0010729) and Taiwan's
 [NAER general frequency table (通用詞頻表)](https://coct.naer.edu.tw/page.jsp?ID=41).
 
-You can rebuild `static/dict.json` from the latest sources using:
+To rebuild both dictionaries from the latest sources, run
 
 ```shell
 uv run python -m scripts.build_dictionary
 ```
 
-The builder downloads the source data, converts the frequency counts to
-comparable ranks and generates a single dictionary file. It can also use local
-or alternative sources. Run `uv run python -m scripts.build_dictionary --help` for all
-options. For example:
+The builder converts frequency counts to comparable ranks and writes
+`static/dict.json` for Python and `static/dict.bin.gz` for the browser.
+
+The builder also accepts local or alternative sources. Run
+`uv run python -m scripts.build_dictionary --help` for all options.
 
 ```shell
 uv run python -m scripts.build_dictionary \
