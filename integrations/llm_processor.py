@@ -20,16 +20,11 @@ from core.paths import (
     video_tracks,
 )
 from integrations import dictionary_generation as generation
-from integrations.llm_client import generate_json
+from integrations.llm_client import RequestRateLimiter, generate_json
 
 logger = logging.getLogger(__name__)
 
-RATE_LIMIT_PER_MIN = settings.dictionary_generation.requests_per_minute
-MIN_INTERVAL_S = 60.0 / RATE_LIMIT_PER_MIN
-
-# Global rate-limiter (shared across all concurrent processing tasks)
-_rate_lock: asyncio.Lock | None = None
-_last_request_at: float = 0.0
+_rate_limiter = RequestRateLimiter(settings.dictionary_generation.requests_per_minute)
 _dictionary_tasks: dict[tuple[str, str], asyncio.Task] = {}
 
 
@@ -73,14 +68,6 @@ def schedule_book_dictionary_job(book_id: str, book, *, resume: bool = False) ->
 def _error_summary(error: Exception) -> str:
     message = " ".join(str(error).split())
     return (message or type(error).__name__)[:300]
-
-
-def _get_rate_lock() -> asyncio.Lock:
-    """Lazily create the asyncio.Lock inside an async context."""
-    global _rate_lock
-    if _rate_lock is None:
-        _rate_lock = asyncio.Lock()
-    return _rate_lock
 
 
 def load_book_dict(book_id: str, *, internal: bool = False) -> dict:
@@ -147,19 +134,7 @@ def _save_video_dict(video_id: str, data: dict) -> None:
     _save_dict(get_video_dict_path(video_id), data)
 
 
-async def _rate_limited_wait() -> None:
-    global _last_request_at
-    lock = _get_rate_lock()
-    async with lock:
-        now = asyncio.get_event_loop().time()
-        wait = MIN_INTERVAL_S - (now - _last_request_at)
-        if wait > 0:
-            await asyncio.sleep(wait)
-        _last_request_at = asyncio.get_event_loop().time()
-
-
 async def _request(prompt, schema):
-    await _rate_limited_wait()
     config = settings.dictionary_generation
     return await generate_json(
         base_url=config.base_url,
@@ -170,6 +145,7 @@ async def _request(prompt, schema):
         schema_name="dictionary_words",
         temperature=0.1,
         timeout=600,
+        rate_limiter=_rate_limiter,
     )
 
 
