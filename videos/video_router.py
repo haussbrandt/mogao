@@ -491,6 +491,8 @@ def _stage_subtitles(source: BinaryIO, destination: Path) -> int:
         subtitles = destination.read_text(encoding="utf-8")
     except UnicodeDecodeError:
         raise HTTPException(status_code=400, detail="Subtitles must be UTF-8 encoded")
+    if not _subtitle_characters(destination):
+        raise HTTPException(status_code=400, detail="No playable subtitle cues")
     return count_chinese_characters(subtitles)
 
 
@@ -610,7 +612,7 @@ async def remove_subtitles(video_id: UUID, script: Script):
 
 def _subtitle_seconds(timestamp: str) -> float | None:
     timestamp = timestamp.strip().replace(",", ".")
-    if not re.fullmatch(r"[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]+", timestamp):
+    if not re.fullmatch(r"[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?", timestamp):
         return None
     hours, minutes, seconds = timestamp.split(":")
     return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
