@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import BinaryIO, Literal
 from uuid import UUID
 
+import charset_normalizer
 from fastapi import APIRouter, BackgroundTasks, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import AnyHttpUrl, BaseModel, field_validator
@@ -36,7 +37,13 @@ from core.coverage import (
 )
 from core.dependencies import postprocessor, templates
 from core.known_words import load_local_vocabulary
-from core.language import display_language, script_hint, script_sublangs, title_language
+from core.language import (
+    chinese_tag,
+    display_language,
+    script_hint,
+    script_sublangs,
+    title_language,
+)
 from core.paths import (
     SCRIPTS,
     Script,
@@ -64,6 +71,7 @@ from integrations.llm_processor import (
 from videos.playback import RATES, remove_video_cache
 from videos.playback import router as playback_router
 from videos.video import (
+    TRANSCODE_TIMEOUT_SECONDS,
     Video,
     cut_audio,
     generate_video,
@@ -86,8 +94,18 @@ VIDEO_BASE_PATH = "/video"
 router = APIRouter(prefix=VIDEO_BASE_PATH)
 router.include_router(playback_router)
 
-ALLOWED_VIDEO_EXTENSIONS = (".mp4", ".mkv", ".mov", ".avi", ".webm")
-ALLOWED_SUBTITLE_EXTENSIONS = (".srt",)
+ALLOWED_VIDEO_EXTENSIONS = tuple(
+    ".mp4 .m4v .mkv .mov .avi .webm .flv .f4v .wmv .asf "
+    ".mpg .mpeg .ts .m2ts .mts .vob .ogv .ogg .3gp .3g2 .rm .rmvb .mxf .wtv".split()
+)
+ALLOWED_SUBTITLE_EXTENSIONS = (".srt", ".vtt", ".ass", ".ssa", ".sbv")
+TEXT_SUBTITLE_CODECS = set(
+    "ass ssa subrip srt webvtt mov_text text eia_608 microdvd "
+    "subviewer subviewer1 sami realtext jacosub mpl2 pjs stl vplayer".split()
+)
+SIMPLIFIED_ENCODINGS = {"gb18030", "gbk", "gb2312"}
+TRADITIONAL_ENCODINGS = {"big5", "big5hkscs", "cp950"}
+CHINESE_ENCODINGS = SIMPLIFIED_ENCODINGS | TRADITIONAL_ENCODINGS
 CHUNK_UPLOAD_PATH = "video_uploads"
 CHUNK_SIZE = 50 * 1024 * 1024
 PROCESSING_JOB_RETENTION_SECONDS = 60 * 60
@@ -227,15 +245,52 @@ def register_download_job(
     return None
 
 
-def process_chunked_video(path: str, original_filename: str, upload_id: UUID):
+async def _schedule_subtitle_jobs(tracks: list[str]) -> None:
+    for key in tracks:
+        if settings.dictionary_generation.enabled:
+            schedule_video_dictionary_job(key)
+        else:
+            await refresh_coverage("videos", key)
+
+
+def _import_uploaded_video(
+    path: str | os.PathLike[str], original_filename: str
+) -> tuple[str, list[str]]:
+    source_path = Path(path)
+    with tempfile.TemporaryDirectory(
+        prefix="embedded-subs-", dir=unique_temp_path("").parent
+    ) as subtitle_dir:
+        try:
+            selected = extract_embedded_subtitles(source_path, Path(subtitle_dir))
+        except Exception:
+            logger.warning(
+                "Embedded subtitle extraction failed for %s",
+                original_filename,
+                exc_info=True,
+            )
+            selected = {}
+        _, output_dir = generate_video(source_path, original_filename)
+        try:
+            tracks = install_downloaded_subtitles(output_dir, selected, None)
+        except Exception:
+            logger.exception(
+                "Failed to install embedded subtitles for %s", original_filename
+            )
+            tracks = []
+    load_video_cached.cache_clear()
+    return output_dir.name, tracks
+
+
+async def process_chunked_video(path: str, original_filename: str, upload_id: UUID):
     try:
-        _, output_dir = generate_video(path, original_filename)
-        load_video_cached.cache_clear()
+        video_id, tracks = await asyncio.to_thread(
+            _import_uploaded_video, path, original_filename
+        )
         write_processing_status(
             upload_id,
             "complete",
             title=original_filename,
-            video_id=output_dir.name,
+            video_id=video_id,
         )
     except Exception as error:
         logger.exception("Video processing failed for %s", original_filename)
@@ -250,6 +305,9 @@ def process_chunked_video(path: str, original_filename: str, upload_id: UUID):
         write_processing_status(
             upload_id, "failed", title=original_filename, detail=str(error)
         )
+        return
+
+    await _schedule_subtitle_jobs(tracks)
 
 
 class NewCardFromVideoRequest(BaseModel):
@@ -324,12 +382,19 @@ async def create_new_anki_card_from_video(data: NewCardFromVideoRequest):
     return {"status": "ok"}
 
 
-def process_uploaded_video(path, original_filename):
+async def process_uploaded_video(path, original_filename):
     try:
-        generate_video(path, original_filename)
+        _, tracks = await asyncio.to_thread(
+            _import_uploaded_video, path, original_filename
+        )
+    except Exception:
+        logger.exception("Video processing failed for %s", original_filename)
+        return
     finally:
         if os.path.exists(path):
             os.remove(path)
+
+    await _schedule_subtitle_jobs(tracks)
 
 
 @router.post("/upload")
@@ -485,21 +550,122 @@ async def cancel_chunk_upload(upload_id: UUID):
     return {"status": "cancelled"}
 
 
-def _stage_subtitles(source: BinaryIO, destination: Path) -> int:
-    """Copy and validate an upload in a worker, without touching live files."""
-    with destination.open("wb") as buffer:
-        shutil.copyfileobj(source, buffer)
+def _decode_subtitle_bytes(raw: bytes, script: Script | None = None) -> str:
+    """Decode subtitle bytes, supporting UTF-8/16/32 and common Chinese encodings."""
+    for boms, encoding in (
+        ((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff"), "utf-32"),
+        ((b"\xff\xfe", b"\xfe\xff"), "utf-16"),
+    ):
+        if raw.startswith(boms):
+            return raw.decode(encoding)
+    if b"\x00" not in raw:
+        try:
+            return raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            pass
+    matches = list(charset_normalizer.from_bytes(raw))
+    chinese_matches = [m for m in matches if m.encoding in CHINESE_ENCODINGS]
+    if chinese_matches:
+        preferred = (
+            TRADITIONAL_ENCODINGS if script == "traditional" else SIMPLIFIED_ENCODINGS
+        )
+        # Break tied chaos/coherence scores using the target script.
+        match = min(
+            chinese_matches,
+            key=lambda m: (m.chaos, -m.coherence, m.encoding not in preferred),
+        )
+    else:
+        match = matches[0] if matches else None
+    if match is None:
+        raise ValueError("Could not decode subtitle file encoding") from None
+    return str(match)
+
+
+_INTERNAL_CUE_BLANK_LINE = re.compile(
+    r"(?:\n[^\S\n]*)+\n(?!\d+\n\d{2}:\d{2}:\d{2},\d{3} --> )"
+)
+
+
+def _collapse_cue_blank_lines(path: Path) -> None:
+    text = (
+        path.read_text(encoding="utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+    )
+    stripped = text.strip()
+    if not stripped:
+        return
+    normalized = _INTERNAL_CUE_BLANK_LINE.sub("\n", stripped) + "\n"
+    if normalized != text:
+        path.write_text(normalized, encoding="utf-8")
+
+
+def _ffmpeg_to_srt(
+    source: Path, destination: Path, stream_spec: str = "0:s:0", timeout: float = 30
+) -> None:
+    run_media_command(
+        [
+            "ffmpeg",
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-protocol_whitelist",
+            "file",
+            "-i",
+            source,
+            "-map",
+            stream_spec,
+            "-c:s",
+            "text",
+            "-f",
+            "srt",
+            destination,
+        ],
+        timeout=timeout,
+    )
+    _collapse_cue_blank_lines(destination)
+
+
+def _stage_subtitles(
+    source: BinaryIO,
+    destination: Path,
+    extension: str = ".srt",
+    script: Script | None = None,
+) -> int:
+    """Normalize, convert, and validate uploaded subtitles off the event loop."""
+    raw = source.read()
+    uploaded = destination.with_name(f"upload{extension.lower()}")
     try:
-        subtitles = destination.read_text(encoding="utf-8")
-    except UnicodeDecodeError:
-        raise HTTPException(status_code=400, detail="Subtitles must be UTF-8 encoded")
+        text = (
+            _decode_subtitle_bytes(raw, script)
+            .replace("\r\n", "\n")
+            .replace("\r", "\n")
+        )
+    except (UnicodeDecodeError, ValueError):
+        raise HTTPException(
+            status_code=400, detail="Could not decode subtitle file encoding"
+        ) from None
+    uploaded.write_text(text, encoding="utf-8")
+
+    try:
+        converted = _as_srt(uploaded)
+        if uploaded.suffix == ".srt" and not _subtitle_characters(converted):
+            converted = destination.with_name(f".{uuid.uuid4()}.srt")
+            _ffmpeg_to_srt(uploaded, converted)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        raise HTTPException(
+            status_code=400, detail="Could not convert subtitle file"
+        ) from None
+
+    os.replace(converted, destination)
     if not _subtitle_characters(destination):
         raise HTTPException(status_code=400, detail="No playable subtitle cues")
-    return count_chinese_characters(subtitles)
+    return count_chinese_characters(destination.read_text(encoding="utf-8-sig"))
 
 
 async def _change_subtitles(
-    video_id: UUID, script: Script, source: BinaryIO | None = None
+    video_id: UUID,
+    script: Script,
+    source: BinaryIO | None = None,
+    extension: str = ".srt",
 ) -> None:
     """Prepare uploads off-loop, then commit without yielding to dictionary jobs."""
     output_dir = get_video_path(video_id)
@@ -516,7 +682,7 @@ async def _change_subtitles(
         character_count = 0
         if source is not None:
             character_count = await asyncio.to_thread(
-                _stage_subtitles, source, staged_subtitles
+                _stage_subtitles, source, staged_subtitles, extension, script
             )
 
         # Re-read after staging: the video may have changed or been deleted.
@@ -588,7 +754,7 @@ async def upload_subtitles(
             detail=f"Only subtitle files are allowed: {ALLOWED_SUBTITLE_EXTENSIONS}",
         )
     try:
-        await _change_subtitles(video_id, script, file.file)
+        await _change_subtitles(video_id, script, file.file, extension)
     except HTTPException:
         raise
     except Exception:
@@ -642,35 +808,138 @@ def _subtitle_characters(path: Path) -> str:
 
 
 def _as_srt(source: Path) -> Path:
-    """Convert one completed download in the import's temporary directory."""
-    if source.suffix == ".srt":
+    """Convert one subtitle file in the import's temporary directory."""
+    suffix = source.suffix.lower()
+    if suffix == ".srt":
         return source
     destination = source.with_name(f".{uuid.uuid4()}.srt")
-    if source.suffix in {".ttml", ".dfxp", ".tt"}:
-        # Use the same XML converter as yt-dlp, isolated from the other tracks.
-        from yt_dlp.utils import dfxp2srt
-
-        destination.write_text(dfxp2srt(source.read_bytes()), encoding="utf-8")
-    else:
+    if suffix in {".ttml", ".dfxp", ".tt"}:
+        # Run yt-dlp's XML converter in a bounded subprocess so malformed or
+        # unresolvable TTML style chains cannot spin a worker forever.
         run_media_command(
             [
-                "ffmpeg",
-                "-nostdin",
-                "-loglevel",
-                "error",
-                "-protocol_whitelist",
-                "file",
-                "-i",
+                sys.executable,
+                "-c",
+                "import pathlib, sys; from yt_dlp.utils import dfxp2srt; "
+                "pathlib.Path(sys.argv[2]).write_text("
+                "dfxp2srt(pathlib.Path(sys.argv[1]).read_bytes()), encoding='utf-8')",
                 source,
-                "-map",
-                "0:s:0",
-                "-f",
-                "srt",
                 destination,
             ],
             timeout=30,
         )
+    else:
+        _ffmpeg_to_srt(source, destination)
     return destination
+
+
+def extract_embedded_subtitles(
+    source: Path, directory: Path
+) -> dict[Script, tuple[Path, str]]:
+    """Extract embedded text-based Chinese subtitle streams in a single demux pass."""
+    result = run_media_command(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "s",
+            "-show_streams",
+            "-of",
+            "json",
+            source,
+        ],
+        timeout=30,
+    )
+    candidates = []
+    for stream in json.loads(result.stdout or "{}").get("streams") or []:
+        if (
+            stream.get("codec_name") not in TEXT_SUBTITLE_CODECS
+            or stream.get("index") is None
+        ):
+            continue
+        tags = {
+            k.lower(): str(v).strip()
+            for k, v in (stream.get("tags") or {}).items()
+            if v is not None
+        }
+        lang = tags.get("language", "").lower().replace("_", "-")
+        if lang.split("-")[0] not in {"", "und", "mul", "zh", "zho", "chi", "cmn"}:
+            continue
+        destination = directory / f".embedded-{stream['index']}-{uuid.uuid4()}.srt"
+        candidates.append((stream, lang, destination))
+
+    if not candidates:
+        return {}
+
+    cmd: list[str | os.PathLike[str]] = [
+        "ffmpeg",
+        "-nostdin",
+        "-loglevel",
+        "error",
+        "-protocol_whitelist",
+        "file",
+        "-i",
+        source,
+    ]
+    for stream, _, destination in candidates:
+        # Output -ss 0 aligns extracted cues with the remuxed MP4's zero-based start.
+        cmd.extend(
+            [
+                "-ss",
+                "0",
+                "-map",
+                f"0:{stream['index']}",
+                "-c:s",
+                "text",
+                "-f",
+                "srt",
+                destination,
+            ]
+        )
+    try:
+        run_media_command(cmd, timeout=TRANSCODE_TIMEOUT_SECONDS)
+    except subprocess.CalledProcessError:
+        logger.warning(
+            "FFmpeg reported an error extracting embedded subtitles from %s; "
+            "keeping any valid tracks",
+            source.name,
+            exc_info=True,
+        )
+
+    best = {}
+    for stream, lang, destination in candidates:
+        if not destination.is_file():
+            continue
+        _collapse_cue_blank_lines(destination)
+        chars = _subtitle_characters(destination)
+        han_count = count_chinese_characters(chars)
+        if not chars or han_count / len(chars) <= 0.5:
+            destination.unlink(missing_ok=True)
+            continue
+        parts = lang.split("-")
+        tag = chinese_tag(
+            "-".join(["zh", *parts[1:]]) if parts[0] in {"zho", "chi", "cmn"} else lang
+        )
+        fallback = tag if (tag and script_hint(tag)[0]) else "zh-Hans"
+        language = display_language(Counter(chars), fallback, min_balance=2)
+        script: Script = (
+            "traditional" if script_hint(language)[0] == "traditional" else "simplified"
+        )
+        disp = stream.get("disposition") or {}
+        rank = (
+            not disp.get("forced", 0),
+            not disp.get("comment", 0),
+            han_count,
+            bool(disp.get("default", 0)),
+        )
+        if script not in best or rank > best[script][0]:
+            if script in best:
+                best[script][1].unlink(missing_ok=True)
+            best[script] = (rank, destination, language)
+        else:
+            destination.unlink(missing_ok=True)
+    return {script: best[script][1:] for script in SCRIPTS if script in best}
 
 
 def select_subtitles(temp_filename: Path) -> dict[Script, tuple[Path, str]]:
@@ -987,11 +1256,7 @@ async def download_and_process(processing_id: UUID, metadata: DownloadMetadata):
         video_id=video_id,
     )
 
-    for key in tracks:
-        if settings.dictionary_generation.enabled:
-            schedule_video_dictionary_job(key)
-        else:
-            await refresh_coverage("videos", key)
+    await _schedule_subtitle_jobs(tracks)
 
 
 def process_video_download(
@@ -1050,6 +1315,17 @@ def download_into_directory(
     subtitle_filename = temp_filename.with_name("subtitles.mp4")
     failed = download_subtitles(metadata.resolved_url, subtitle_filename)
     selected = select_subtitles(subtitle_filename)
+    if len(selected) < len(SCRIPTS):
+        try:
+            embedded = extract_embedded_subtitles(temp_filename, temp_filename.parent)
+            for script, candidate in embedded.items():
+                selected.setdefault(script, candidate)
+        except Exception:
+            logger.warning(
+                "Embedded subtitle extraction failed for %s",
+                metadata.title,
+                exc_info=True,
+            )
 
     write_processing_status(
         processing_id,

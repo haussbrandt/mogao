@@ -1,12 +1,13 @@
 [project]
 name = "mogao"
-version = "2.0.10"
+version = "2.0.11"
 description = "A mobile-first EPUB reader and video player for Chinese learners with instant dictionary lookups and Anki flashcard creation"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "bcrypt>=5.0.0",
     "beautifulsoup4>=4.14.3",
+    "charset-normalizer>=3.4.4",
     "ebooklib>=0.20",
     "elevenlabs>=2.33.1",
     "fastapi>=0.128.0",

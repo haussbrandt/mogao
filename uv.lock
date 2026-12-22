@@ -618,11 +618,12 @@ wheels = [
 
 [[package]]
 name = "mogao"
-version = "2.0.10"
+version = "2.0.11"
 source = { virtual = "." }
 dependencies = [
     { name = "bcrypt" },
     { name = "beautifulsoup4" },
+    { name = "charset-normalizer" },
     { name = "ebooklib" },
     { name = "elevenlabs" },
     { name = "fastapi" },
@@ -645,6 +646,7 @@ dev = [
 requires-dist = [
     { name = "bcrypt", specifier = ">=5.0.0" },
     { name = "beautifulsoup4", specifier = ">=4.14.3" },
+    { name = "charset-normalizer", specifier = ">=3.4.4" },
     { name = "ebooklib", specifier = ">=0.20" },
     { name = "elevenlabs", specifier = ">=2.33.1" },
     { name = "fastapi", specifier = ">=0.128.0" },

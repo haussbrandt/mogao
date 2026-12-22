@@ -432,69 +432,82 @@ def generate_video(
         video_output_path = processing_dir / "video.mp4"
         cover_output_path = processing_dir / "cover.jpg"
         metadata_output_path = processing_dir / "video.pkl"
-        ffmpeg_cmd = ["ffmpeg", "-i", path, *stream_maps, "-c:v"]
-        if video_stream.get("codec_name") in PLAYBACK_VIDEO_TAGS:
-            ffmpeg_cmd.append("copy")
-        else:
-            # Re-encode to H.264
-            ffmpeg_cmd.extend(
-                [
-                    "libx264",
-                    "-crf",
-                    "23",
-                    "-preset",
-                    "veryfast",
-                    "-pix_fmt",
-                    "yuv420p",
-                ]
-            )
-
-        output_options = ["-movflags", "+faststart", "-y", video_output_path]
+        x264_options = [
+            "-c:v",
+            "libx264",
+            "-crf",
+            "23",
+            "-preset",
+            "veryfast",
+            "-pix_fmt",
+            "yuv420p",
+        ]
         aac_options = ["-c:a", "aac", "-b:a", "128k"]
+        output_options = ["-movflags", "+faststart", "-y", video_output_path]
         audio_options = aac_options if low_rate_mp3 else ["-c:a", "copy"]
+        copy_video = video_stream.get("codec_name") in PLAYBACK_VIDEO_TAGS
+
+        def remux(video_opts: list[str]) -> None:
+            nonlocal audio_options
+            cmd = ["ffmpeg", "-i", path, *stream_maps, *video_opts]
+            try:
+                run_media_command(
+                    [*cmd, *audio_options, *output_options],
+                    timeout=TRANSCODE_TIMEOUT_SECONDS,
+                )
+            except subprocess.CalledProcessError as error:
+                # The MP4 muxer reports unsupported codec tags by output stream.
+                # With video mapped first, the selected audio is stream #1.
+                stderr = error.stderr or ""
+                missing_tag = (
+                    f"Could not find tag for codec {audio_codec} in stream #1, "
+                    "codec not currently supported in container"
+                )
+                experimental = f"{audio_codec} in MP4 support is experimental"
+                if (
+                    audio_options == aac_options
+                    or audio_codec in (None, "aac")
+                    or not (missing_tag in stderr or experimental in stderr)
+                ):
+                    raise
+                audio_options = aac_options
+                run_media_command(
+                    [*cmd, *audio_options, *output_options],
+                    timeout=TRANSCODE_TIMEOUT_SECONDS,
+                )
+
         try:
-            run_media_command(
-                [*ffmpeg_cmd, *audio_options, *output_options],
-                timeout=TRANSCODE_TIMEOUT_SECONDS,
-            )
-        except subprocess.CalledProcessError as error:
-            # The MP4 muxer reports unsupported codec tags by output stream.
-            # With video mapped first, the selected audio is stream #1.
-            stderr = error.stderr or ""
-            missing_audio_tag = (
-                f"Could not find tag for codec {audio_codec} in stream #1, "
-                "codec not currently supported in container"
-            )
-            experimental_audio = f"{audio_codec} in MP4 support is experimental"
-            if (
-                low_rate_mp3
-                or audio_codec in (None, "aac")
-                or not (missing_audio_tag in stderr or experimental_audio in stderr)
-            ):
+            remux(["-c:v", "copy"] if copy_video else x264_options)
+            index_video(video_output_path)
+        except (subprocess.CalledProcessError, ValueError):
+            if not copy_video:
                 raise
-            run_media_command(
-                [*ffmpeg_cmd, *aac_options, *output_options],
-                timeout=TRANSCODE_TIMEOUT_SECONDS,
+            logger.warning(
+                "Stream copy failed for %s; re-encoding to H.264", original_filename
             )
+            remux(x264_options)
+            index_video(video_output_path)
         os.remove(path)
 
-        # Generate a thumbnail
-        cmd = [
-            "ffmpeg",
-            "-ss",
-            "00:00:05",
-            "-i",
-            video_output_path,
-            "-vframes",
-            "1",
-            "-q:v",
-            "2",
-            cover_output_path,
-        ]
-
-        run_media_command(cmd, timeout=THUMBNAIL_TIMEOUT_SECONDS)
-
-        index_video(video_output_path)
+        # Generate a thumbnail (clamped for short videos, with a frame-0 fallback).
+        for seek in (["-ss", f"{min(5.0, duration_seconds / 2):.3f}"], []):
+            run_media_command(
+                [
+                    "ffmpeg",
+                    *seek,
+                    "-i",
+                    video_output_path,
+                    "-vframes",
+                    "1",
+                    "-q:v",
+                    "2",
+                    "-y",
+                    cover_output_path,
+                ],
+                timeout=THUMBNAIL_TIMEOUT_SECONDS,
+            )
+            if cover_output_path.is_file() and cover_output_path.stat().st_size > 0:
+                break
 
         processed_video = Video(
             metadata=metadata,
