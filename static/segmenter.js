@@ -338,17 +338,43 @@ function stripAnnotations(root) {
   root.normalize();
 }
 
+const SEG_MODES = ["i1", "all", "off"];
+let segModeSave = Promise.resolve();
+
+function saveSegMode(mode) {
+  // Save in click order so a slower request cannot overwrite the latest choice.
+  segModeSave = segModeSave
+    .then(async () => {
+      const response = await fetch("/api/save-seg-mode", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Mogao-Request": "1",
+        },
+        body: JSON.stringify({ seg_mode: mode }),
+        keepalive: true,
+      });
+      if (!response.ok) {
+        throw new Error(`${response.status} ${response.statusText}`);
+      }
+    })
+    .catch((error) =>
+      console.error("Could not save segmentation mode", error),
+    );
+}
+
 function buildUI(bookContent) {
   const toggleBtn = document.getElementById("seg-toggle");
 
   if (toggleBtn && !toggleBtn.dataset.segInitialized) {
-    const MODES = ["i1", "all", "off"];
-
     toggleBtn.addEventListener("click", () => {
-      let currentMode = bookContent.getAttribute("data-seg-mode") || "i1";
-      let nextMode = MODES[(MODES.indexOf(currentMode) + 1) % MODES.length];
+      const rawMode = bookContent.getAttribute("data-seg-mode");
+      const currentMode = SEG_MODES.includes(rawMode) ? rawMode : "i1";
+      const nextMode =
+        SEG_MODES[(SEG_MODES.indexOf(currentMode) + 1) % SEG_MODES.length];
 
       bookContent.setAttribute("data-seg-mode", nextMode);
+      saveSegMode(nextMode);
       refreshStatsPopup(bookContent);
     });
     toggleBtn.dataset.segInitialized = "true";
@@ -362,8 +388,8 @@ async function annotateBookContent(dict, known) {
 
   _known = known;
 
-  // Initialize the mode to 'i1' by default if not set
-  if (!bookContent.hasAttribute("data-seg-mode")) {
+  // Initialize the mode to 'i1' by default if not set or invalid
+  if (!SEG_MODES.includes(bookContent.getAttribute("data-seg-mode"))) {
     bookContent.setAttribute("data-seg-mode", "i1");
   }
 

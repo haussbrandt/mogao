@@ -5,6 +5,7 @@ import shutil
 import subprocess
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 from uuid import UUID
 
 from dotenv import load_dotenv
@@ -221,6 +222,9 @@ async def save_progress_api(data: ProgressRequest):
     return {"status": "ok"}
 
 
+SEG_MODES = ("i1", "all", "off")
+
+
 class SaveSortRequest(BaseModel):
     sort_order: str
 
@@ -229,6 +233,18 @@ class SaveSortRequest(BaseModel):
 async def save_sort_api(data: SaveSortRequest):
     current_settings = load_settings()
     current_settings["sort_order"] = data.sort_order
+    save_settings(current_settings)
+    return {"status": "ok"}
+
+
+class SaveSegModeRequest(BaseModel):
+    seg_mode: Literal["i1", "all", "off"]
+
+
+@app.post("/api/save-seg-mode")
+async def save_seg_mode_api(data: SaveSegModeRequest):
+    current_settings = load_settings()
+    current_settings["seg_mode"] = data.seg_mode
     save_settings(current_settings)
     return {"status": "ok"}
 
@@ -586,6 +602,11 @@ async def read_chapter(request: Request, book_id: UUID, chapter_index: int):
     if settings.anki.enabled:
         active_words, suspended_words, known_words = get_anki_word_sets()
 
+    preferences = load_settings()
+    seg_mode = preferences.get("seg_mode", "i1")
+    if seg_mode not in SEG_MODES:
+        seg_mode = "i1"
+
     return templates.TemplateResponse(
         request,
         "reader.html",
@@ -601,6 +622,7 @@ async def read_chapter(request: Request, book_id: UUID, chapter_index: int):
             "prev_idx": prev_idx,
             "next_idx": next_idx,
             "initial_scroll_percentage": initial_scroll_percentage,
+            "seg_mode": seg_mode,
             "active_words": list(active_words),
             "suspended_words": list(suspended_words),
             "known_words": list(known_words),

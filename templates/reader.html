@@ -73,7 +73,7 @@
     <!-- MAIN CONTENT -->
     <div id="main">
       <div class="content-container">
-        <div class="book-content" lang="{{ chapter_language }}">{{ current_chapter.content | safe }}</div>
+        <div class="book-content" lang="{{ chapter_language }}" data-seg-mode="{{ seg_mode }}">{{ current_chapter.content | safe }}</div>
 
         <div class="chapter-nav">
           {% if prev_idx is not none %}
@@ -142,7 +142,7 @@
     <link rel="stylesheet" href="{{ url_for('static', path='known_words.css') }}?v=4" />
     <script src="{{ url_for('static', path='known_words.js') }}?v=15"></script>
     {% endif %}
-    <script src="{{ url_for('static', path='segmenter.js') }}?v=18"></script>
+    <script src="{{ url_for('static', path='segmenter.js') }}?v=19"></script>
     <script src="{{ url_for('static', path='dictionary.js') }}?v=51" data-dictionary-url="{{ dictionary_url() }}"></script>
     <script src="{{ url_for('static', path='reader.js') }}?v=10"></script>
   </body>
