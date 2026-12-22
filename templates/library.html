@@ -27,7 +27,7 @@
       rel="manifest"
       href="{{ url_for('static', path='site.webmanifest') }}"
     />
-    <link rel="stylesheet" href="{{ url_for('static', path='chinese-fonts.css') }}?v=2" />
+    {% include "chinese_fonts.html" %}
   </head>
   <body data-anki-enabled="{{ anki_enabled | tojson }}">
     <div class="container">

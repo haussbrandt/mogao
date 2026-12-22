@@ -2,13 +2,16 @@
 @import url("fonts/tc/index.css?v=2");
 
 /* Only tag the content. The UI, English definitions and pinyin keep their fonts.
-   Try the other regional font for mixed text before falling back to the OS. */
+   Try the other regional font for mixed text before falling back to the OS,
+   then Plangothic for rare extended CJK characters missing from Noto and OS fonts. */
 [lang]:lang(zh) {
   font-family: "Mogao Noto Sans SC", "Mogao Noto Sans TC",
-    "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+    "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", "Plangothic",
+    sans-serif;
 }
 
 [lang]:is(:lang(zh-Hant), :lang(zh-TW), :lang(zh-HK), :lang(zh-MO)) {
   font-family: "Mogao Noto Sans TC", "Mogao Noto Sans SC",
-    "Noto Sans CJK TC", "PingFang TC", "Microsoft JhengHei", sans-serif;
+    "Noto Sans CJK TC", "PingFang TC", "Microsoft JhengHei", "Plangothic",
+    sans-serif;
 }

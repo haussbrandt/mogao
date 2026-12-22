@@ -1,0 +1,22 @@
+<link rel="stylesheet" href="{{ url_for('static', path='chinese-fonts.css') }}?v=3" />
+<script>
+  window.addEventListener(
+    "load",
+    function () {
+      const link = document.createElement("link");
+      link.rel = "stylesheet";
+      link.href =
+        "https://cdn.jsdelivr.net/npm/@free-fonts/plangothic@1.0.0/plangothic.css";
+      link.referrerPolicy = "no-referrer";
+      document.head.appendChild(link);
+    },
+    { once: true },
+  );
+</script>
+<noscript>
+  <link
+    rel="stylesheet"
+    href="https://cdn.jsdelivr.net/npm/@free-fonts/plangothic@1.0.0/plangothic.css"
+    referrerpolicy="no-referrer"
+  />
+</noscript>

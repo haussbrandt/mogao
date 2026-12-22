@@ -9,7 +9,7 @@
     <link rel="stylesheet" href="{{ url_for('static', path='known_words.css') }}?v=4" />
     <link rel="stylesheet" href="{{ url_for('static', path='known_words_page.css') }}?v=2" />
     <link rel="icon" type="image/png" href="{{ url_for('static', path='favicon-32x32.png') }}" />
-    <link rel="stylesheet" href="{{ url_for('static', path='chinese-fonts.css') }}?v=2" />
+    {% include "chinese_fonts.html" %}
   </head>
   <body data-anki-enabled="true">
     <main class="container known-words-page">
