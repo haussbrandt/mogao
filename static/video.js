@@ -211,7 +211,7 @@ function saveVideoProgress(keepalive = false) {
   if (!Number.isFinite(secondsSinceStart)) return;
 
   lastProgressSave = Date.now();
-  fetch(`${window.MOGAO_CONFIG.videoBasePath}/api/save-progress`, {
+  return fetch(`${window.MOGAO_CONFIG.videoBasePath}/api/save-progress`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Mogao-Request": "1" },
     body: JSON.stringify({
@@ -589,17 +589,19 @@ function saveSubtitleSetting(setting, value) {
 
 const subtitleMenu = document.getElementById("subtitle-menu-container");
 const subtitleActions = document.querySelectorAll("[data-upload], [data-remove]");
+const retrySubtitles = document.getElementById("retry-subtitles");
+const dismissSubtitleRetry = document.getElementById("dismiss-subtitle-retry");
 const subInput = document.getElementById("sub-input");
 
 function setSubtitleActionsDisabled(disabled) {
-  for (const control of [subInput, ...subtitleActions]) {
+  for (const control of [subInput, retrySubtitles, dismissSubtitleRetry, ...subtitleActions]) {
     if (control) control.disabled = disabled;
   }
 }
 
-async function submitSubtitleChange(action, script, body) {
+async function submitSubtitleRequest(path, body) {
   const response = await fetch(
-    `${window.MOGAO_CONFIG.videoBasePath}/${action}-subtitles/${window.MOGAO_CONFIG.videoId}?script=${script}`,
+    `${videoBasePath}/${path}`,
     { method: "POST", headers: { "X-Mogao-Request": "1" }, body },
   );
   if (!response.ok) {
@@ -611,6 +613,44 @@ async function submitSubtitleChange(action, script, body) {
     );
   }
 }
+
+function submitSubtitleChange(action, script, body) {
+  const query = script ? `?script=${script}` : "";
+  return submitSubtitleRequest(`${action}-subtitles/${window.MOGAO_CONFIG.videoId}${query}`, body);
+}
+
+retrySubtitles?.addEventListener("click", async () => {
+  const label = retrySubtitles.textContent;
+  setSubtitleActionsDisabled(true);
+  retrySubtitles.textContent = "Retrying…";
+  try {
+    await submitSubtitleChange("retry");
+    if (playback.initialized) {
+      playback.pause();
+      await saveVideoProgress();
+    }
+    location.reload();
+  } catch (error) {
+    document.getElementById("subtitle-warning").textContent = error.message;
+    retrySubtitles.textContent = label;
+    setSubtitleActionsDisabled(false);
+  }
+});
+
+dismissSubtitleRetry?.addEventListener("click", async () => {
+  setSubtitleActionsDisabled(true);
+  try {
+    await submitSubtitleRequest(`dismiss-subtitle-retry/${window.MOGAO_CONFIG.videoId}`);
+    document.getElementById("subtitle-recovery")?.remove();
+    const toggle = document.getElementById("subtitle-menu-toggle");
+    toggle?.classList.remove("has-warning");
+    toggle?.setAttribute("aria-label", "Subtitle options");
+  } catch (error) {
+    document.getElementById("subtitle-warning").textContent = error.message;
+  } finally {
+    setSubtitleActionsDisabled(false);
+  }
+});
 
 document.addEventListener("click", (event) => {
   if (subtitleMenu && !subtitleMenu.contains(event.target)) {

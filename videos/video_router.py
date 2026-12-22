@@ -36,7 +36,7 @@ from core.coverage import (
 )
 from core.dependencies import postprocessor, templates
 from core.known_words import load_local_vocabulary
-from core.language import display_language, script_hint, title_language
+from core.language import display_language, script_hint, script_sublangs, title_language
 from core.paths import (
     SCRIPTS,
     Script,
@@ -97,6 +97,7 @@ SUBTITLE_DOWNLOAD_TIMEOUT_SECONDS = 5 * 60
 ACTIVE_VIDEO_JOB_STATUSES = {"queued", "downloading", "processing"}
 processing_jobs: dict[UUID, dict] = {}
 processing_jobs_lock = threading.RLock()
+active_subtitle_retries: set[UUID] = set()
 
 
 @dataclass(frozen=True)
@@ -522,6 +523,10 @@ async def _change_subtitles(
         with metadata_path.open("rb") as metadata_file:
             video: Video = pickle.load(metadata_file)
         video.set_subtitle_metadata(script, character_count)
+        if source is not None and len(video_tracks(video_id).keys() | {script}) == len(
+            SCRIPTS
+        ):
+            video.subtitle_retry_url = None
         staged_metadata = staging_dir / "new.pkl"
         with staged_metadata.open("wb") as metadata_file:
             pickle.dump(video, metadata_file)
@@ -720,68 +725,144 @@ def _source_identity(info: dict, url: str) -> tuple[str, str]:
     return extractor, source_id
 
 
-def download_subtitles(url: str, temp_filename: Path) -> None:
-    run_media_command(
-        [
-            sys.executable,
-            "-m",
-            "yt_dlp",
-            "--no-playlist",
-            "--playlist-items",
-            "1",
-            "--socket-timeout",
-            "30",
-            "--retries",
-            "3",
-            "--fragment-retries",
-            "3",
-            "--extractor-retries",
-            "3",
-            "--skip-download",
-            "--write-subs",
-            "--sub-langs",
-            "zh.*",
-            "--sub-format",
-            "srt/vtt/best",
-            "-o",
-            temp_filename,
-            "--",
-            url,
-        ],
-        timeout=SUBTITLE_DOWNLOAD_TIMEOUT_SECONDS,
-    )
+def download_subtitles(url: str, temp_filename: Path, sub_langs: str = "zh.*") -> bool:
+    """Download Chinese subtitles, returning True if yt-dlp reported a failure."""
+    try:
+        run_media_command(
+            [
+                sys.executable,
+                "-m",
+                "yt_dlp",
+                "--no-playlist",
+                "--playlist-items",
+                "1",
+                "--socket-timeout",
+                "30",
+                "--retries",
+                "3",
+                "--fragment-retries",
+                "3",
+                "--extractor-retries",
+                "3",
+                "--skip-download",
+                "--write-subs",
+                "--abort-on-unavailable-fragments",
+                "--sub-langs",
+                sub_langs,
+                "--sub-format",
+                "srt/vtt/best",
+                "-o",
+                temp_filename,
+                "--",
+                url,
+            ],
+            timeout=SUBTITLE_DOWNLOAD_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.SubprocessError):
+        logger.warning("Subtitle retrieval failed", exc_info=True)
+        return True
+    return False
 
 
 def install_downloaded_subtitles(
-    output_dir: Path, source: Path, script: Script, tag: str
-) -> None:
-    subtitles_path = subtitle_path(track_id(output_dir.name, script))
+    output_dir: Path,
+    selected: dict[Script, tuple[Path, str]],
+    retry_url: str | None,
+) -> list[str]:
     metadata_path = output_dir / "video.pkl"
-    staged_subtitles = output_dir / f".subtitles-{uuid.uuid4()}.srt"
-    staged_metadata = output_dir / f".video-{uuid.uuid4()}.pkl"
+    with metadata_path.open("rb") as metadata_file:
+        video: Video = pickle.load(metadata_file)
+    if not selected and video.subtitle_retry_url == retry_url:
+        return []
 
-    try:
-        with source.open(encoding="utf-8") as subtitle_file:
-            subtitles = subtitle_file.read()
-        character_count = count_chinese_characters(subtitles)
-
-        with metadata_path.open("rb") as metadata_file:
-            video: Video = pickle.load(metadata_file)
-        video.set_subtitle_metadata(script, character_count, tag)
-
-        shutil.move(source, staged_subtitles)
-        with staged_metadata.open("wb") as metadata_file:
-            pickle.dump(video, metadata_file)
-
-        os.replace(staged_subtitles, subtitles_path)
+    installed = []
+    with tempfile.TemporaryDirectory(prefix=".subtitles-", dir=output_dir) as directory:
+        stage = Path(directory)
         try:
+            for script, (path, tag) in selected.items():
+                key = track_id(output_dir.name, script)
+                destination = subtitle_path(key)
+                if destination.exists():
+                    continue
+                count = count_chinese_characters(path.read_text(encoding="utf-8"))
+                staged = stage / destination.name
+                shutil.move(path, staged)
+                os.replace(staged, destination)
+                installed.append(key)
+                video.set_subtitle_metadata(script, count, tag)
+
+            all_installed = len(video_tracks(output_dir.name)) == len(SCRIPTS)
+            video.subtitle_retry_url = None if all_installed else retry_url
+            staged_metadata = stage / "video.pkl"
+            staged_metadata.write_bytes(pickle.dumps(video))
             os.replace(staged_metadata, metadata_path)
         except Exception:
-            subtitles_path.unlink(missing_ok=True)
+            for key in installed:
+                subtitle_path(key).unlink(missing_ok=True)
             raise
+    load_video_cached.cache_clear()
+    return installed
+
+
+@router.post("/retry-subtitles/{video_id}")
+async def retry_subtitles(video_id: UUID):
+    video = load_video_cached(str(video_id))
+    if not video:
+        raise HTTPException(status_code=404, detail="Video not found")
+    installed = video_tracks(video_id)
+    retry_url = video.subtitle_retry_url
+    if not retry_url or len(installed) == len(SCRIPTS):
+        return {"status": "ok"}
+    if video_id in active_subtitle_retries:
+        raise HTTPException(
+            status_code=409, detail="Subtitle retry is already in progress."
+        )
+
+    missing = [script for script in SCRIPTS if script not in installed]
+    sub_langs = script_sublangs(missing[0]) if len(missing) == 1 else "zh.*"
+    active_subtitle_retries.add(video_id)
+    try:
+        with tempfile.TemporaryDirectory(
+            prefix="retry-subtitles-", dir=unique_temp_path("").parent
+        ) as directory:
+            temp_filename = Path(directory) / "subtitles.mp4"
+            failed = await asyncio.to_thread(
+                download_subtitles, retry_url, temp_filename, sub_langs
+            )
+            selected = await asyncio.to_thread(select_subtitles, temp_filename)
+            current = load_video_cached(str(video_id))
+            if not current:
+                raise HTTPException(status_code=404, detail="Video not found")
+            if current.subtitle_retry_url != retry_url:
+                return {"status": "ok"}
+            try:
+                tracks = install_downloaded_subtitles(
+                    get_video_path(video_id), selected, retry_url if failed else None
+                )
+            except OSError as error:
+                logger.exception("Could not install subtitles for %s", video_id)
+                raise HTTPException(
+                    status_code=500, detail="Could not save subtitles."
+                ) from error
     finally:
-        staged_subtitles.unlink(missing_ok=True)
-        staged_metadata.unlink(missing_ok=True)
+        active_subtitle_retries.discard(video_id)
+
+    if not tracks and failed:
+        raise HTTPException(status_code=502, detail="Subtitle download failed again.")
+    for key in tracks:
+        if settings.dictionary_generation.enabled:
+            schedule_video_dictionary_job(key)
+        else:
+            asyncio.create_task(refresh_coverage("videos", key))
+    return {"status": "ok"}
+
+
+@router.post("/dismiss-subtitle-retry/{video_id}")
+async def dismiss_subtitle_retry(video_id: UUID):
+    if not load_video_cached(str(video_id)):
+        raise HTTPException(status_code=404, detail="Video not found")
+    install_downloaded_subtitles(get_video_path(video_id), {}, None)
+    return {"status": "ok"}
 
 
 def _extract_download_info(url: str) -> dict:
@@ -966,13 +1047,7 @@ def download_into_directory(
         raise ValueError("The site did not provide a downloadable video")
 
     subtitle_filename = temp_filename.with_name("subtitles.mp4")
-    try:
-        download_subtitles(metadata.resolved_url, subtitle_filename)
-    except Exception:
-        # A later download can fail after another track has completed.
-        logger.warning(
-            "Subtitle retrieval failed for %s", metadata.title, exc_info=True
-        )
+    failed = download_subtitles(metadata.resolved_url, subtitle_filename)
     selected = select_subtitles(subtitle_filename)
 
     write_processing_status(
@@ -987,19 +1062,13 @@ def download_into_directory(
         original_title,
         source_identity=metadata.source_identity,
     )
-    tracks = []
-    for script, (path, tag) in selected.items():
-        try:
-            install_downloaded_subtitles(output_dir, path, script, tag)
-        except Exception:
-            logger.warning(
-                "Failed to install %s subtitles for %s",
-                script,
-                metadata.title,
-                exc_info=True,
-            )
-        else:
-            tracks.append(track_id(output_dir.name, script))
+    try:
+        tracks = install_downloaded_subtitles(
+            output_dir, selected, metadata.resolved_url if failed else None
+        )
+    except Exception:
+        logger.exception("Failed to install subtitles for %s", metadata.title)
+        tracks = []
     load_video_cached.cache_clear()
     return output_dir.name, tracks
 
@@ -1160,6 +1229,8 @@ async def watch_video(request: Request, video_id: UUID):
             if preferences.get("gap_mode") in ("normal", "fast", "skip")
             else "normal",
             "has_subtitles": has_subtitles,
+            "can_retry_subtitles": bool(video.subtitle_retry_url)
+            and len(tracks) < len(SCRIPTS),
             "scripts": SCRIPTS,
             "tracks": tracks,
             "active_script": selected_script(tracks, preferences),

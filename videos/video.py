@@ -108,6 +108,7 @@ class Video:
     traditional_character_count: int = 0
     subtitle_language: str | None = None
     traditional_subtitle_language: str | None = None
+    subtitle_retry_url: str | None = None
 
     def track_language(self, script: Script) -> str:
         # Manual uploads have no source tag, but the user chose a script.

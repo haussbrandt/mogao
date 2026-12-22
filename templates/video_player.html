@@ -8,7 +8,7 @@
       rel="stylesheet"
       href="{{ url_for('static', path='shared.css') }}?v=20"
     />
-    <link rel="stylesheet" href="{{ url_for('static', path='video.css') }}?v=20" />
+    <link rel="stylesheet" href="{{ url_for('static', path='video.css') }}?v=23" />
     <!-- Favicons -->
     <link
       rel="apple-touch-icon"
@@ -63,12 +63,19 @@
         <details id="subtitle-menu-container">
           <summary
             id="subtitle-menu-toggle"
-            class="subtitle-action"
-            aria-label="Subtitle options"
+            class="subtitle-action{% if can_retry_subtitles %} has-warning{% endif %}"
+            aria-label="Subtitle options{% if can_retry_subtitles %}, subtitle download failed{% endif %}"
           >
             ⋮
           </summary>
           <div id="subtitle-menu">
+            {% if can_retry_subtitles %}
+            <div id="subtitle-recovery">
+              <div id="subtitle-warning" role="status">Subtitle download failed</div>
+              <button id="retry-subtitles" type="button">↻ Retry subtitles</button>
+              <button id="dismiss-subtitle-retry" type="button">Dismiss</button>
+            </div>
+            {% endif %}
             <button id="controls-layout-toggle" type="button"
               aria-pressed="{{ 'true' if controls_below else 'false' }}" aria-controls="player-container"
               title="{{ 'Overlay controls on the video for a larger picture' if controls_below else 'Place controls below the picture so they never cover the video' }}">Controls: {{ 'Below' if controls_below else 'Overlay' }}</button>
@@ -200,5 +207,5 @@
   <script src="{{ url_for('static', path='dictionary.js') }}?v=51" data-dictionary-url="{{ dictionary_url() }}"></script>
   <script src="{{ url_for('static', path='playback.js') }}?v=8"></script>
   <script src="{{ url_for('static', path='subtitle-playback.js') }}?v=7"></script>
-  <script src="{{ url_for('static', path='video.js') }}?v=28"></script>
+  <script src="{{ url_for('static', path='video.js') }}?v=29"></script>
 </html>

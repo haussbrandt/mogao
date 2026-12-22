@@ -16,17 +16,30 @@ def chinese_tag(tag: str | None) -> str | None:
     return None
 
 
+SIMPLIFIED_SUBTAGS = ("hans", "cn", "sg", "my")
+TRADITIONAL_SUBTAGS = ("hant", "tw", "hk", "mo")
+
+
 def script_hint(tag: str) -> tuple[Script | None, int]:
     parts = tag.lower().replace("_", "-").split("-")
     for part in parts[1:]:
         if part in ("hans", "hant"):
             return ("simplified" if part == "hans" else "traditional"), 2
     for part in parts[1:]:
-        if part in ("cn", "sg", "my"):
+        if part in SIMPLIFIED_SUBTAGS[1:]:
             return "simplified", 1
-        if part in ("tw", "hk", "mo"):
+        if part in TRADITIONAL_SUBTAGS[1:]:
             return "traditional", 1
     return None, 0
+
+
+def script_sublangs(script: Script) -> str:
+    """yt-dlp --sub-langs pattern matching one Chinese script."""
+    if script == "traditional":
+        hints, exclude = TRADITIONAL_SUBTAGS, "hans"
+    else:
+        hints, exclude = SIMPLIFIED_SUBTAGS, "hant"
+    return rf"zh.*[-_](?:{'|'.join(hints)})(?:[-_].*)?,-zh.*[-_]{exclude}(?:[-_].*)?"
 
 
 def first_script_tag(tags: Iterable[str | None]) -> str | None:
