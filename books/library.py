@@ -1,7 +1,9 @@
 import json
 import logging
+import math
 import os
 import pickle
+from collections.abc import Sequence
 from functools import lru_cache
 from typing import Optional
 
@@ -37,6 +39,23 @@ def load_book_cached(folder_name: str) -> Optional[Book]:
         return None
 
 
+@lru_cache(maxsize=512)
+def load_book_chapter_lengths(folder_name: str) -> tuple[int, ...] | None:
+    """Caches per-chapter character counts without pinning full Book HTML in RAM."""
+    book = load_book_cached(folder_name)
+    if not book:
+        return None
+    return tuple(
+        max(0, getattr(chapter, "chapter_characters", 0)) for chapter in book.spine
+    )
+
+
+def clear_book_cache() -> None:
+    """Clears all cached book data after library mutations."""
+    load_book_cached.cache_clear()
+    load_book_chapter_lengths.cache_clear()
+
+
 def save_progress(book_id: str, chapter_index: int, scroll_percentage: float = 0.0):
     """Saves the current reading progress to the book's progress file."""
     try:
@@ -61,10 +80,47 @@ def load_progress(book_id: str):
         path = get_book_progress_path(book_id)
         if os.path.exists(path):
             with open(path, "r") as f:
-                return json.load(f)
+                data = json.load(f)
+            if isinstance(data, dict):
+                return data
+            logger.warning("Ignoring invalid progress data for book %s", book_id)
     except Exception:
         logger.exception(f"Error loading progress for book {book_id}")
     return default_progress
+
+
+def book_progress_percentage(
+    chapter_lengths: Sequence[int], progress: dict
+) -> int:
+    """Computes integer reading progress percentage (0-100) weighted by chapter characters."""
+    if not chapter_lengths or not isinstance(progress, dict):
+        return 0
+
+    try:
+        chapter_index = int(progress.get("chapter_index", 0))
+    except (TypeError, ValueError, OverflowError):
+        chapter_index = 0
+    chapter_index = max(0, min(chapter_index, len(chapter_lengths) - 1))
+
+    try:
+        scroll_percentage = float(progress.get("scroll_percentage", 0.0))
+    except (TypeError, ValueError, OverflowError):
+        scroll_percentage = 0.0
+    if not math.isfinite(scroll_percentage):
+        scroll_percentage = 0.0
+    scroll_percentage = max(0.0, min(100.0, scroll_percentage))
+
+    sanitized_lengths = [max(0, length) for length in chapter_lengths]
+    total_chars = sum(sanitized_lengths)
+    if total_chars > 0:
+        read_chars = sum(sanitized_lengths[:chapter_index]) + sanitized_lengths[
+            chapter_index
+        ] * (scroll_percentage / 100.0)
+        ratio = read_chars / total_chars
+    else:
+        ratio = (chapter_index + scroll_percentage / 100.0) / len(sanitized_lengths)
+
+    return round(max(0.0, min(1.0, ratio)) * 100)
 
 
 def load_settings() -> dict:

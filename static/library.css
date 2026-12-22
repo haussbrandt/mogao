@@ -59,6 +59,31 @@ h1 {
   position: relative;
   cursor: pointer;
 }
+.item-progress {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0 6px;
+}
+.item-progress-track {
+  flex: 1;
+  height: 4px;
+  background: var(--border);
+  border-radius: 2px;
+  overflow: hidden;
+}
+.item-progress-fill {
+  height: 100%;
+  background: var(--accent-interactive);
+  border-radius: 2px;
+}
+.item-progress-label {
+  flex: 0 0 auto;
+  font-size: 0.8em;
+  line-height: 1;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
 .book-title,
 .video-title {
   font-size: 1.2em;

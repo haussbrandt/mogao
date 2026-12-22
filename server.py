@@ -28,7 +28,10 @@ from pydantic import BaseModel
 
 from books.book import generate_book
 from books.library import (
+    book_progress_percentage,
+    clear_book_cache,
     load_book_cached,
+    load_book_chapter_lengths,
     load_progress,
     load_settings,
     save_progress,
@@ -301,6 +304,39 @@ async def create_new_anki_card(data: NewCardRequest):
     return {"status": "ok"}
 
 
+def _book_progress_snapshot(book_id: str) -> tuple[float, int]:
+    progress_path = get_book_progress_path(book_id)
+    if not os.path.exists(progress_path):
+        return 0, 0
+    last_read_time = os.path.getmtime(progress_path)
+    chapter_lengths = load_book_chapter_lengths(book_id)
+    if not chapter_lengths:
+        return last_read_time, 0
+    progress_percentage = book_progress_percentage(
+        chapter_lengths, load_progress(book_id)
+    )
+    return last_read_time, progress_percentage
+
+
+@app.get("/api/progress", response_class=JSONResponse)
+async def get_books_progress_api():
+    progress_by_id = {}
+    if os.path.exists(settings.paths.library):
+        for item in os.listdir(settings.paths.library):
+            try:
+                book_path = get_book_path(item)
+            except ValueError:
+                continue
+            if not os.path.isdir(book_path):
+                continue
+            last_read_time, progress_percentage = _book_progress_snapshot(item)
+            progress_by_id[item] = {
+                "progress_percentage": progress_percentage,
+                "last_time": last_read_time,
+            }
+    return JSONResponse(progress_by_id, headers={"Cache-Control": "no-store"})
+
+
 @app.get("/", response_class=HTMLResponse)
 async def library_view(request: Request):
     """Lists all available processed books."""
@@ -323,12 +359,7 @@ async def library_view(request: Request):
                         "findCards", query=f"tag:{settings.anki.tags.app}-{item}"
                     )
 
-                progress_path = get_book_progress_path(item)
-                last_read_time = (
-                    os.path.getmtime(progress_path)
-                    if os.path.exists(progress_path)
-                    else 0
-                )
+                last_read_time, progress_percentage = _book_progress_snapshot(item)
 
                 cover_image = os.path.basename(getattr(book, "cover_image", None) or "")
                 cover_path = get_book_path(item, "images", cover_image)
@@ -356,6 +387,7 @@ async def library_view(request: Request):
                         "cover_palette": int(UUID(item)) % 12,
                         "processed_at": book.processed_at,
                         "last_read_time": last_read_time,
+                        "progress_percentage": progress_percentage,
                     }
                 )
 
@@ -505,7 +537,7 @@ async def upload_book(files: list[UploadFile] = File(...)):
                 shutil.copyfileobj(file.file, buffer)
 
             book = generate_book(temp_filename, settings.paths.library)
-            load_book_cached.cache_clear()
+            clear_book_cache()
 
             book_id = str(book.metadata.generate_key())
             if settings.dictionary_generation.enabled:
@@ -535,7 +567,7 @@ async def delete_book(book_id: UUID):
         try:
             cancel_book_dictionary_job(book_id_string)
             shutil.rmtree(book_path)
-            load_book_cached.cache_clear()
+            clear_book_cache()
         except Exception:
             logger.exception(f"Error deleting book {book_id_string}")
             raise HTTPException(status_code=500, detail="Failed to delete book")

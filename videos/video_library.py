@@ -1,5 +1,6 @@
 import json
 import logging
+import math
 import os
 import pickle
 from functools import lru_cache
@@ -16,7 +17,7 @@ from videos.video import Video
 logger = logging.getLogger(__name__)
 
 
-@lru_cache(maxsize=10)
+@lru_cache(maxsize=256)
 def load_video_cached(folder_name: str) -> Optional[Video]:
     """
     Loads the video metadata from the pickle file.
@@ -56,10 +57,29 @@ def load_video_progress(video_id: str):
         path = get_video_progress_path(video_id)
         if os.path.exists(path):
             with open(path, "r") as f:
-                return json.load(f)
+                data = json.load(f)
+            if isinstance(data, dict):
+                return data
+            logger.warning("Ignoring invalid progress data for video %s", video_id)
     except Exception:
         logger.exception(f"Error loading progress for video {video_id}")
     return default_progress
+
+
+def video_progress_percentage(duration: float, progress: dict) -> int:
+    """Computes integer watching progress percentage (0-100) from playback time."""
+    if not math.isfinite(duration) or duration <= 0 or not isinstance(progress, dict):
+        return 0
+
+    try:
+        seconds = float(progress.get("seconds_since_start", 0.0))
+    except (TypeError, ValueError, OverflowError):
+        seconds = 0.0
+    if not math.isfinite(seconds) or seconds <= 0:
+        return 0
+
+    ratio = max(0.0, min(1.0, seconds / duration))
+    return round(ratio * 100)
 
 
 def load_video_settings() -> dict:

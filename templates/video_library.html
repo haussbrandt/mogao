@@ -6,7 +6,7 @@
     <title>Videos - Mogao</title>
     <link
       rel="stylesheet"
-      href="{{ url_for('static', path='library.css') }}?v=2"
+      href="{{ url_for('static', path='library.css') }}?v=3"
     />
     <!-- Favicons -->
     <link
@@ -112,11 +112,14 @@
         data-sort-grid
         data-coverage-kind="videos"
         data-sort-save-url="{{ video_base_path }}/api/save-sort"
+        data-progress-url="{{ video_base_path }}/api/progress"
+        data-progress-time-field="watch"
       >
         {% for video in videos %}
         <div
           class="video-card"
           data-sort-card
+          data-item-id="{{ video.id }}"
           data-coverage-simplified="{{ video.coverage_simplified if video.coverage_simplified is not none else '' }}"
           data-coverage-traditional="{{ video.coverage_traditional if video.coverage_traditional is not none else '' }}"
           data-title="{{ video.title }}"
@@ -146,6 +149,22 @@
             <div class="no-cover">No Cover</div>
             {% endif %}
           </div>
+          <div
+            class="item-progress"
+            role="progressbar"
+            aria-label="Watching progress"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow="{{ video.progress_percentage }}"
+          >
+            <div class="item-progress-track" aria-hidden="true">
+              <div
+                class="item-progress-fill"
+                style="width: {{ video.progress_percentage }}%"
+              ></div>
+            </div>
+            <span class="item-progress-label" aria-hidden="true">{{ video.progress_percentage }}%</span>
+          </div>
           <div class="video-title"{% if video.title_language %} lang="{{ video.title_language }}"{% endif %}>{{ video.title }}</div>
           <div class="video-meta">
             {{ video.duration_display }}<br />
@@ -173,7 +192,7 @@
       </div>
     </div>
     {% if anki_enabled %}{% include 'coverage_dialog.html' %}{% endif %}
-    <script src="{{ url_for('static', path='library_controls.js') }}?v=5"></script>
+    <script src="{{ url_for('static', path='library_controls.js') }}?v=7"></script>
     <script src="{{ url_for('static', path='video_library.js') }}?v=3"></script>
   </body>
 </html>

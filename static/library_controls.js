@@ -5,6 +5,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
   const cards = Array.from(grid.querySelectorAll("[data-sort-card]"));
   const saveUrl = grid.dataset.sortSaveUrl;
+  const progressUrl = grid.dataset.progressUrl;
+  const progressTimeField = grid.dataset.progressTimeField;
 
   const sortCards = () => {
     const option = selector.selectedOptions[0];
@@ -51,6 +53,54 @@ document.addEventListener("DOMContentLoaded", () => {
   sortCards();
   grid.addEventListener("coverage:updated", sortCards);
   grid.classList.remove("sort-pending");
+
+  const refreshProgress = async () => {
+    if (!progressUrl) return;
+    try {
+      const response = await fetch(progressUrl, { cache: "no-store" });
+      if (!response.ok) return;
+      const progressById = await response.json();
+      if (!progressById || typeof progressById !== "object") return;
+
+      let shouldResort = false;
+      cards.forEach((card) => {
+        const itemId = card.dataset.itemId;
+        const entry = itemId ? progressById[itemId] : null;
+        if (!entry || typeof entry !== "object") return;
+
+        const percentage = Number(entry.progress_percentage);
+        if (Number.isFinite(percentage)) {
+          const clamped = Math.max(0, Math.min(100, Math.round(percentage)));
+          const progressEl = card.querySelector(".item-progress");
+          const fillEl = card.querySelector(".item-progress-fill");
+          const labelEl = card.querySelector(".item-progress-label");
+          if (progressEl) progressEl.setAttribute("aria-valuenow", String(clamped));
+          if (fillEl) fillEl.style.width = `${clamped}%`;
+          if (labelEl) labelEl.textContent = `${clamped}%`;
+        }
+
+        if (progressTimeField && entry.last_time != null) {
+          const nextTime = String(entry.last_time);
+          if (card.dataset[progressTimeField] !== nextTime) {
+            card.dataset[progressTimeField] = nextTime;
+            shouldResort = true;
+          }
+        }
+      });
+
+      if (shouldResort) {
+        sortCards();
+      }
+    } catch (error) {
+      console.error("Could not refresh progress", error);
+    }
+  };
+
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) {
+      refreshProgress();
+    }
+  });
 
   selector.addEventListener("change", async () => {
     sortCards();

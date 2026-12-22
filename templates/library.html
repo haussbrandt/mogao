@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Books - Mogao</title>
-    <link rel="stylesheet" href="{{ url_for('static', path='library.css') }}?v=2" />
+    <link rel="stylesheet" href="{{ url_for('static', path='library.css') }}?v=3" />
     <!-- Favicons -->
     <link
       rel="apple-touch-icon"
@@ -85,6 +85,8 @@
         data-sort-grid
         data-coverage-kind="books"
         data-sort-save-url="/api/save-sort"
+        data-progress-url="/api/progress"
+        data-progress-time-field="read"
       >
         {% macro authors(book) -%}
           {%- for name, language in book.authors -%}
@@ -95,6 +97,7 @@
         <div
           class="book-card"
           data-sort-card
+          data-item-id="{{ book.id }}"
           data-coverage-revision="{{ book.coverage_revision }}"
           data-coverage="{{ book.coverage if book.coverage is not none else '' }}"
           data-title="{{ book.title }}"
@@ -135,6 +138,22 @@
             />
             {% endif %}
           </div>
+          <div
+            class="item-progress"
+            role="progressbar"
+            aria-label="Reading progress"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow="{{ book.progress_percentage }}"
+          >
+            <div class="item-progress-track" aria-hidden="true">
+              <div
+                class="item-progress-fill"
+                style="width: {{ book.progress_percentage }}%"
+              ></div>
+            </div>
+            <span class="item-progress-label" aria-hidden="true">{{ book.progress_percentage }}%</span>
+          </div>
           <div class="book-title"{% if book.title_language %} lang="{{ book.title_language }}"{% endif %}>{{ book.title }}</div>
           <div class="book-meta">
             {{ authors(book) }}<br />
@@ -156,6 +175,6 @@
       </div>
     </div>
     {% if anki_enabled %}{% include 'coverage_dialog.html' %}{% endif %}
-    <script src="{{ url_for('static', path='library_controls.js') }}?v=5"></script>
+    <script src="{{ url_for('static', path='library_controls.js') }}?v=7"></script>
   </body>
 </html>

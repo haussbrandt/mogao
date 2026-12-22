@@ -76,6 +76,7 @@ from videos.video_library import (
     load_video_settings,
     save_video_progress,
     save_video_settings,
+    video_progress_percentage,
 )
 
 logger = logging.getLogger(__name__)
@@ -1356,6 +1357,50 @@ async def save_video_sort_api(data: SaveVideoSortRequest):
     return {"status": "ok"}
 
 
+def _video_progress_snapshot(video_id: str, duration: float) -> tuple[float, int]:
+    progress_path = get_video_progress_path(video_id)
+    has_progress = os.path.exists(progress_path)
+    last_watch_time = os.path.getmtime(progress_path) if has_progress else 0
+    progress_percentage = (
+        video_progress_percentage(duration, load_video_progress(video_id))
+        if has_progress
+        else 0
+    )
+    return last_watch_time, progress_percentage
+
+
+@router.get("/api/progress", response_class=JSONResponse)
+async def get_videos_progress_api():
+    progress_by_id = {}
+    if os.path.exists(settings.paths.video_library):
+        for item in os.listdir(settings.paths.video_library):
+            try:
+                video_path = get_video_path(item)
+            except ValueError:
+                continue
+            if not os.path.isdir(video_path):
+                continue
+            progress_path = get_video_progress_path(item)
+            if not os.path.exists(progress_path):
+                progress_by_id[item] = {
+                    "progress_percentage": 0,
+                    "last_time": 0,
+                }
+                continue
+            video = load_video_cached(item)
+            if not video:
+                continue
+            duration = float(video.metadata.duration)
+            last_watch_time, progress_percentage = _video_progress_snapshot(
+                item, duration
+            )
+            progress_by_id[item] = {
+                "progress_percentage": progress_percentage,
+                "last_time": last_watch_time,
+            }
+    return JSONResponse(progress_by_id, headers={"Cache-Control": "no-store"})
+
+
 @router.get("/", response_class=HTMLResponse)
 async def video_library_view(request: Request):
     """Lists all available videos."""
@@ -1380,13 +1425,10 @@ async def video_library_view(request: Request):
                         "findCards", query=f"tag:{settings.anki.tags.app}-{item}"
                     )
 
-                progress_path = get_video_progress_path(item)
-                last_watch_time = (
-                    os.path.getmtime(progress_path)
-                    if os.path.exists(progress_path)
-                    else 0
-                )
                 duration = float(video.metadata.duration)
+                last_watch_time, progress_percentage = _video_progress_snapshot(
+                    item, duration
+                )
 
                 tracks = video_tracks(item)
                 track_character_counts = {
@@ -1429,6 +1471,7 @@ async def video_library_view(request: Request):
                         "cover_url": (f"{VIDEO_BASE_PATH}/{item}/{video.cover_image}"),
                         "processed_at": video.processed_at,
                         "last_watch_time": last_watch_time,
+                        "progress_percentage": progress_percentage,
                     }
                 )
 
