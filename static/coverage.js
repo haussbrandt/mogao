@@ -217,9 +217,10 @@ function initializeCoverage() {
 
   function updateButton(button, score) {
     const card = button.closest("[data-sort-card]");
-    if (!card.dataset.sortTrack || card.dataset.sortTrack === button.dataset.coverageId) {
-      card.dataset.coverage = score.status === "ready" ? score.coverage : "";
-    }
+    const field = button.dataset.script
+      ? `coverage${button.dataset.script}`
+      : "coverage";
+    card.dataset[field] = score.status === "ready" ? score.coverage : "";
     button.textContent =
       score.status === "ready"
         ? `${number(score.coverage)}% known`

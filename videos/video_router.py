@@ -1389,8 +1389,20 @@ async def video_library_view(request: Request):
                 duration = float(video.metadata.duration)
 
                 tracks = video_tracks(item)
-                script = selected_script(tracks, preferences)
-                sort_track = tracks.get(script, "")
+                track_character_counts = {
+                    script: video.traditional_character_count
+                    if script == "traditional"
+                    else video.character_count
+                    for script in tracks
+                }
+                distinct_counts = set(track_character_counts.values())
+                if len(distinct_counts) > 1:
+                    character_counts = [
+                        (script[0].upper(), count)
+                        for script, count in track_character_counts.items()
+                    ]
+                else:
+                    character_counts = [(None, next(iter(distinct_counts), 0))]
                 videos.append(
                     {
                         "id": item,
@@ -1402,14 +1414,17 @@ async def video_library_view(request: Request):
                         "duration": duration,
                         "duration_display": format_video_duration(duration),
                         "tracks": tracks,
-                        "character_count": video.traditional_character_count
-                        if script == "traditional"
-                        else video.character_count,
-                        "sort_track": sort_track,
+                        "character_count": max(distinct_counts, default=0),
+                        "character_counts": character_counts,
                         "scores": {
                             key: coverage.get(key, {}) for key in tracks.values()
                         },
-                        "coverage": coverage.get(sort_track, {}).get("coverage"),
+                        "coverage_simplified": coverage.get(
+                            tracks.get("simplified", ""), {}
+                        ).get("coverage"),
+                        "coverage_traditional": coverage.get(
+                            tracks.get("traditional", ""), {}
+                        ).get("coverage"),
                         "tagged_cards_count": len(tagged_card_ids),
                         "cover_url": (f"{VIDEO_BASE_PATH}/{item}/{video.cover_image}"),
                         "processed_at": video.processed_at,
@@ -1418,7 +1433,20 @@ async def video_library_view(request: Request):
                 )
 
     current_sort = preferences.get("sort_order", "title")
-    if not settings.anki.enabled and current_sort in {"coverage", "coverage_rev"}:
+    if current_sort in {"coverage", "coverage_rev"}:
+        preferred_script = (
+            "traditional"
+            if preferences.get("subtitle_script") == "traditional"
+            else "simplified"
+        )
+        suffix = "_rev" if current_sort.endswith("_rev") else ""
+        current_sort = f"coverage_{preferred_script}{suffix}"
+    if not settings.anki.enabled and current_sort in {
+        "coverage_simplified",
+        "coverage_simplified_rev",
+        "coverage_traditional",
+        "coverage_traditional_rev",
+    }:
         current_sort = "title"
     request_library_sync()
     return templates.TemplateResponse(

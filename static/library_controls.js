@@ -10,18 +10,31 @@ document.addEventListener("DOMContentLoaded", () => {
     const option = selector.selectedOptions[0];
     if (!option) return;
 
-    const { field, kind, direction } = option.dataset;
+    const { field, fallbackField, kind, direction } = option.dataset;
     if (!field) return;
     const directionMultiplier = direction === "desc" ? -1 : 1;
 
+    const coverageRank = (card) => {
+      const primary = card.dataset[field] ?? "";
+      if (primary !== "") return { tier: 0, value: Number(primary) };
+      const fallback = fallbackField ? (card.dataset[fallbackField] ?? "") : "";
+      if (fallback !== "") return { tier: 1, value: Number(fallback) };
+      return { tier: 2, value: 0 };
+    };
+
     cards.sort((leftCard, rightCard) => {
+      if (field.startsWith("coverage")) {
+        const leftRank = coverageRank(leftCard);
+        const rightRank = coverageRank(rightCard);
+        if (leftRank.tier !== rightRank.tier) {
+          return leftRank.tier - rightRank.tier;
+        }
+        if (leftRank.tier === 2) return 0;
+        return (leftRank.value - rightRank.value) * directionMultiplier;
+      }
+
       const left = leftCard.dataset[field] ?? "";
       const right = rightCard.dataset[field] ?? "";
-
-      // Items awaiting analysis belong at the end in either direction.
-      if (field === "coverage" && (left === "" || right === "")) {
-        return (left === "" ? 1 : 0) - (right === "" ? 1 : 0);
-      }
 
       if (kind === "number") {
         return (Number(left) - Number(right)) * directionMultiplier;
