@@ -157,8 +157,8 @@ function classifyWord(word, dict, known) {
 }
 
 /**
- * Analyze a single sentence. If there is exactly one unknown word and no OOV
- * segments, promote that word to "i1" — a true i+1 target.
+ * Analyze a single sentence. If there is exactly one unique unknown word and no
+ * OOV segments, promote its occurrences to "i1" — a true i+1 target.
  */
 function analyzeSentence(sentence, dict, known, longLengths) {
   const words = segment(sentence, dict, longLengths).map((w) => ({
@@ -169,8 +169,12 @@ function analyzeSentence(sentence, dict, known, longLengths) {
   const unknowns = words.filter((w) => w.status === "unknown");
   const hasOov = words.some((w) => w.status === "oov");
 
-  if (unknowns.length === 1 && !hasOov) {
-    unknowns[0].status = "i1";
+  if (
+    unknowns.length > 0 &&
+    unknowns.every((w) => w.word === unknowns[0].word) &&
+    !hasOov
+  ) {
+    for (const w of unknowns) w.status = "i1";
   }
 
   return words;
