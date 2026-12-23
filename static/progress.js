@@ -3,6 +3,7 @@ const totalChars =
     window.MOGAO_CONFIG.chapter_lengths?.[window.MOGAO_CONFIG.chapterIndex],
   ) || 0;
 let ignoreNextScroll = false;
+let scrollPercentage = 0;
 const charProgressDisplay = document.getElementById("char-progress");
 const bookContentElement = document.getElementsByClassName("book-content")[0];
 
@@ -142,7 +143,35 @@ function updateCharProgress() {
 
 window.addEventListener("load", function () {
   updateCharProgress();
+  if (window.location.hash.length > 1) {
+    let targetId = window.location.hash.slice(1);
+    try {
+      targetId = decodeURIComponent(targetId);
+    } catch {
+      // Keep raw fragment if percent-decoding fails.
+    }
+    const target = document.getElementById(targetId);
+    if (target) {
+      ignoreNextScroll = true;
+      target.scrollIntoView({ behavior: "auto" });
+      const maxScroll = mainContent.scrollHeight - mainContent.clientHeight;
+      scrollPercentage =
+        maxScroll > 0
+          ? Math.max(
+              0,
+              Math.min(100, (mainContent.scrollTop / maxScroll) * 100),
+            )
+          : 0;
+      saveProgress(scrollPercentage);
+      setTimeout(() => {
+        ignoreNextScroll = false;
+        updateCharProgress();
+      }, 50);
+      return;
+    }
+  }
   const savedPercentage = window.MOGAO_CONFIG.initialScroll;
+  scrollPercentage = savedPercentage;
   saveProgress(savedPercentage);
   if (savedPercentage > 0) {
     const maxScroll = mainContent.scrollHeight - mainContent.clientHeight;
@@ -163,7 +192,6 @@ window.addEventListener("load", function () {
 
 let scrollTimeout;
 let isResizing = false;
-let scrollPercentage = 0;
 let windowWidth = window.innerWidth;
 mainContent.addEventListener("scroll", function () {
   if (isResizing) {

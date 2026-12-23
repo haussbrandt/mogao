@@ -138,10 +138,22 @@ document.addEventListener("submit", async (event) => {
       headers: { "X-Mogao-Request": "1" },
       body: new FormData(form),
     });
-    if (!response.ok) throw new Error(`Request failed (${response.status})`);
+    if (!response.ok) {
+      let detail = `Request failed (${response.status})`;
+      try {
+        const payload = await response.json();
+        if (typeof payload?.detail === "string" && payload.detail) {
+          detail = payload.detail;
+        }
+      } catch {
+        // Ignore non-JSON error responses.
+      }
+      throw new Error(detail);
+    }
     window.location.reload();
   } catch (error) {
     alert(error.message);
+    if (form.querySelector('input[type="file"]')) form.reset();
     if (submitter) submitter.disabled = false;
   }
 });

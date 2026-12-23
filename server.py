@@ -26,7 +26,11 @@ from fastapi.responses import (
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from books.book import generate_book
+from books.book import (
+    ALLOWED_BOOK_EXTENSIONS,
+    BookValidationError,
+    generate_book,
+)
 from books.library import (
     book_progress_percentage,
     clear_book_cache,
@@ -519,24 +523,39 @@ async def retry_video_dictionary_job(request: Request, item_id: TrackId):
     return _status_action_response(request)
 
 
+def _copy_upload_to_path(source, destination: Path) -> None:
+    """Copy an uploaded file stream to destination."""
+    with open(destination, "wb") as buffer:
+        shutil.copyfileobj(source, buffer)
+
+
 @app.post("/upload")
 async def upload_book(files: list[UploadFile] = File(...)):
     """
-    Handles EPUB upload.
-    Saves to temp, processes with generate_book, clears temp, refreshes library.
+    Handles book uploads (.epub, .md, .markdown, .txt, .html, .htm).
+    Copies to temp, processes with generate_book, clears temp, refreshes library.
     """
+    allowed_display = ", ".join(ALLOWED_BOOK_EXTENSIONS)
 
     for file in files:
-        if not file.filename.endswith(".epub"):
-            raise HTTPException(status_code=400, detail="Only .epub files are allowed")
+        safe_filename = os.path.basename(file.filename or "")
+        extension = Path(safe_filename).suffix.lower()
+        if not safe_filename or extension not in ALLOWED_BOOK_EXTENSIONS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unsupported file type. Supported formats: {allowed_display}",
+            )
 
-        # Save uploaded file temporarily
-        temp_filename = unique_temp_path(".epub")
+        temp_filename = unique_temp_path(extension)
         try:
-            with open(temp_filename, "wb") as buffer:
-                shutil.copyfileobj(file.file, buffer)
+            await asyncio.to_thread(_copy_upload_to_path, file.file, temp_filename)
 
-            book = generate_book(temp_filename, settings.paths.library)
+            book = await asyncio.to_thread(
+                generate_book,
+                temp_filename,
+                settings.paths.library,
+                original_filename=safe_filename,
+            )
             clear_book_cache()
 
             book_id = str(book.metadata.generate_key())
@@ -545,10 +564,15 @@ async def upload_book(files: list[UploadFile] = File(...)):
             else:
                 asyncio.create_task(refresh_coverage("books", book_id))
 
+        except HTTPException:
+            raise
+        except BookValidationError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
         except Exception:
-            logger.exception("Error processing book")
+            logger.exception("Error processing book %s", safe_filename)
             raise HTTPException(status_code=500, detail="Failed to process book")
         finally:
+            await file.close()
             if os.path.exists(temp_filename):
                 os.remove(temp_filename)
 

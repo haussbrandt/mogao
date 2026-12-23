@@ -74,7 +74,7 @@
               type="file"
               name="files"
               multiple
-              accept=".epub"
+              accept=".epub,.md,.markdown,.txt,.html,.htm"
               onchange="this.form.requestSubmit()"
             />
           </form>
@@ -175,6 +175,6 @@
       </div>
     </div>
     {% if anki_enabled %}{% include 'coverage_dialog.html' %}{% endif %}
-    <script src="{{ url_for('static', path='library_controls.js') }}?v=7"></script>
+    <script src="{{ url_for('static', path='library_controls.js') }}?v=8"></script>
   </body>
 </html>
