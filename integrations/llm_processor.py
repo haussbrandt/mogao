@@ -70,20 +70,48 @@ def _error_summary(error: Exception) -> str:
     return (message or type(error).__name__)[:300]
 
 
+def _empty_dict_state() -> dict:
+    return {"status": "none", "words": {}, "processed_chunks": 0, "total_chunks": 0}
+
+
+def _load_dict_with_etag(
+    path: os.PathLike[str] | str, label: str, *, internal: bool = False
+) -> tuple[dict, str | None]:
+    """Load a generated dictionary and its fstat ETag (None on read/parse error)."""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            stat = os.fstat(f.fileno())
+            state = json.load(f)
+        if not isinstance(state, dict):
+            logger.error("Invalid dictionary payload for %s", label)
+            return _empty_dict_state(), None
+        words = state.get("words", {})
+        if not isinstance(words, dict):
+            logger.error("Invalid dictionary words payload for %s", label)
+            return _empty_dict_state(), None
+        state["words"] = normalize_word_keys(words)
+        if not internal:
+            state.pop("work", None)
+        return state, f'"{stat.st_mtime_ns:x}-{stat.st_size:x}"'
+    except FileNotFoundError:
+        return _empty_dict_state(), '"none"'
+    except Exception:
+        logger.exception(f"Error loading dictionary for {label}")
+        return _empty_dict_state(), None
+
+
+def load_book_dict_with_etag(
+    book_id: str, *, internal: bool = False
+) -> tuple[dict, str | None]:
+    return _load_dict_with_etag(
+        get_book_dict_path(book_id), f"book {book_id}", internal=internal
+    )
+
+
 def load_book_dict(book_id: str, *, internal: bool = False) -> dict:
     """Load book_dict.json, returning a safe default if missing/corrupt."""
-    path = get_book_dict_path(book_id)
-    try:
-        if os.path.exists(path):
-            with open(path, "r", encoding="utf-8") as f:
-                state = json.load(f)
-                state["words"] = normalize_word_keys(state.get("words", {}))
-                if not internal:
-                    state.pop("work", None)
-                return state
-    except Exception:
-        logger.exception(f"Error loading dictionary for book {book_id}")
-    return {"status": "none", "words": {}, "processed_chunks": 0, "total_chunks": 0}
+    data, _ = load_book_dict_with_etag(book_id, internal=internal)
+    return data
 
 
 def _save_dict(path: str, data: dict) -> None:
@@ -114,20 +142,18 @@ def _save_book_dict(book_id: str, data: dict) -> None:
     _save_dict(get_book_dict_path(book_id), data)
 
 
+def load_video_dict_with_etag(
+    video_id: str, *, internal: bool = False
+) -> tuple[dict, str | None]:
+    return _load_dict_with_etag(
+        get_video_dict_path(video_id), f"video {video_id}", internal=internal
+    )
+
+
 def load_video_dict(video_id: str, *, internal: bool = False) -> dict:
     """Load subtitles_dict.json, returning a safe default if missing/corrupt."""
-    path = get_video_dict_path(video_id)
-    try:
-        if os.path.exists(path):
-            with open(path, "r", encoding="utf-8") as f:
-                state = json.load(f)
-                state["words"] = normalize_word_keys(state.get("words", {}))
-                if not internal:
-                    state.pop("work", None)
-                return state
-    except Exception:
-        logger.exception(f"Error loading dictionary for video {video_id}")
-    return {"status": "none", "words": {}, "processed_chunks": 0, "total_chunks": 0}
+    data, _ = load_video_dict_with_etag(video_id, internal=internal)
+    return data
 
 
 def _save_video_dict(video_id: str, data: dict) -> None:

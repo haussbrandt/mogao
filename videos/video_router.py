@@ -25,6 +25,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from pydantic import AnyHttpUrl, BaseModel, field_validator
 
 from core.characters import count_chinese_characters, normalize_radicals
+from core.compression import conditional_dict_response
 from core.config import settings
 from core.coverage import (
     DETAIL_FILENAME,
@@ -62,10 +63,11 @@ from integrations.anki import (
     anki_sentence,
     call_anki_async,
     get_anki_word_sets,
+    get_tagged_card_counts_async,
 )
 from integrations.llm_processor import (
     cancel_video_dictionary_job,
-    load_video_dict,
+    load_video_dict_with_etag,
     schedule_video_dictionary_job,
 )
 from videos.playback import RATES, remove_video_cache
@@ -1488,7 +1490,9 @@ async def watch_video(request: Request, video_id: UUID):
     suspended_words = set()
     known_words = set()
     if settings.anki.enabled:
-        active_words, suspended_words, known_words = get_anki_word_sets()
+        active_words, suspended_words, known_words = await asyncio.to_thread(
+            get_anki_word_sets
+        )
 
     return templates.TemplateResponse(
         request,
@@ -1541,9 +1545,13 @@ def get_subtitles(video_id: TrackId):
 
 
 @router.get("/api/video-dict/{video_id}", response_class=JSONResponse)
-async def get_video_dict_api(video_id: TrackId):
-    data = load_video_dict(str(video_id))
-    return JSONResponse(data)
+async def get_video_dict_api(request: Request, video_id: TrackId):
+    video_id_string = str(video_id)
+    return await conditional_dict_response(
+        request,
+        get_video_dict_path(video_id_string),
+        lambda: load_video_dict_with_etag(video_id_string),
+    )
 
 
 class SaveVideoSortRequest(BaseModel):
@@ -1695,12 +1703,6 @@ async def video_library_view(request: Request):
                 if not video:
                     continue
 
-                tagged_card_ids = []
-                if settings.anki.enabled:
-                    tagged_card_ids = await call_anki_async(
-                        "findCards", query=f"tag:{settings.anki.tags.app}-{item}"
-                    )
-
                 duration = float(video.metadata.duration)
                 last_watch_time, progress_percentage = _video_progress_snapshot(
                     item, duration
@@ -1743,13 +1745,20 @@ async def video_library_view(request: Request):
                         "coverage_traditional": coverage.get(
                             tracks.get("traditional", ""), {}
                         ).get("coverage"),
-                        "tagged_cards_count": len(tagged_card_ids),
+                        "tagged_cards_count": 0,
                         "cover_url": (f"{VIDEO_BASE_PATH}/{item}/{video.cover_image}"),
                         "processed_at": video.processed_at,
                         "last_watch_time": last_watch_time,
                         "progress_percentage": progress_percentage,
                     }
                 )
+
+    if settings.anki.enabled and videos:
+        card_counts = await get_tagged_card_counts_async(
+            [item["id"] for item in videos]
+        )
+        for item in videos:
+            item["tagged_cards_count"] = card_counts.get(item["id"], 0)
 
     current_sort = preferences.get("sort_order", "title")
     if current_sort in {"coverage", "coverage_rev"}:

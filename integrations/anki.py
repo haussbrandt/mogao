@@ -7,8 +7,10 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Sequence
 from functools import lru_cache
 from html import escape, unescape
+from itertools import batched
 
 import ffmpeg
 import requests
@@ -26,6 +28,7 @@ logger = logging.getLogger(__name__)
 
 ANKI_REQUEST_TIMEOUT_SECONDS = 10
 ANKI_SYNC_TIMEOUT_SECONDS = 60
+ANKI_TAG_COUNT_BATCH_SIZE = 100
 
 ANKI_MODEL_CSS = """\
 .card {
@@ -510,8 +513,19 @@ async def call_llm_batch(api_key, batch_data):
         return []
 
 
+_http_local = threading.local()
+
+
+def _anki_session() -> requests.Session:
+    session = getattr(_http_local, "session", None)
+    if session is None:
+        session = requests.Session()
+        _http_local.session = session
+    return session
+
+
 def call_anki(action, *, request_timeout=None, **params):
-    return requests.post(
+    return _anki_session().post(
         settings.anki.url,
         json={"action": action, "params": params, "version": 6},
         timeout=request_timeout,
@@ -753,7 +767,11 @@ def _validate_created_anki_resources(
 
 
 def _get_anki_result(
-    action: str, *, request_timeout=ANKI_REQUEST_TIMEOUT_SECONDS, **params
+    action: str,
+    *,
+    request_timeout=ANKI_REQUEST_TIMEOUT_SECONDS,
+    notify_coverage_on_sync: bool = True,
+    **params,
 ):
     try:
         response = call_anki(action, request_timeout=request_timeout, **params)
@@ -772,9 +790,63 @@ def _get_anki_result(
         raise RuntimeError(
             f"AnkiConnect action {action!r} returned an invalid response"
         )
-    if action == "sync":
+    if action == "sync" and notify_coverage_on_sync:
         coverage.request_anki_refresh()
     return payload["result"]
+
+
+def _get_anki_multi_results(
+    actions: Sequence[dict],
+    *,
+    request_timeout=ANKI_REQUEST_TIMEOUT_SECONDS,
+) -> list:
+    if not actions:
+        return []
+    payload_actions = [{"version": 6, **action} for action in actions]
+    results = _get_anki_result(
+        "multi", request_timeout=request_timeout, actions=payload_actions
+    )
+    if not isinstance(results, list) or len(results) != len(actions):
+        raise RuntimeError("AnkiConnect action 'multi' returned an invalid response")
+
+    unwrapped = []
+    for spec, item in zip(actions, results):
+        action_name = spec.get("action", "unknown")
+        if isinstance(item, dict) and "error" in item and "result" in item:
+            if item["error"] is not None:
+                raise RuntimeError(
+                    f"AnkiConnect action {action_name!r} failed: {item['error']}"
+                )
+            unwrapped.append(item["result"])
+        else:
+            unwrapped.append(item)
+    return unwrapped
+
+
+def get_tagged_card_counts(item_ids: Sequence[str]) -> dict[str, int]:
+    """Return live card counts for each app-{item_id} tag in bounded batches."""
+    if not item_ids:
+        return {}
+    tag_prefix = settings.anki.tags.app
+    counts = {}
+    for batch in batched(item_ids, ANKI_TAG_COUNT_BATCH_SIZE):
+        actions = [
+            {
+                "action": "findCards",
+                "params": {"query": f"tag:{tag_prefix}-{item_id}"},
+            }
+            for item_id in batch
+        ]
+        results = _get_anki_multi_results(actions)
+        for item_id, card_ids in zip(batch, results):
+            if not isinstance(card_ids, list):
+                raise RuntimeError("AnkiConnect returned an invalid card list")
+            counts[item_id] = len(card_ids)
+    return counts
+
+
+async def get_tagged_card_counts_async(item_ids: Sequence[str]) -> dict[str, int]:
+    return await asyncio.to_thread(get_tagged_card_counts, tuple(item_ids))
 
 
 def _quote_anki_search_value(value: str) -> str:
@@ -853,14 +925,172 @@ def _get_words_from_anki_query(
     return {word for word, _ in _word_cards(query, field_name, source_description)}
 
 
+_note_fields_lock = threading.Lock()
+# Maps note_id -> (mod, fetched_at, checked_fields, {present_field: value})
+_note_fields_cache: dict[int, tuple[int, int, frozenset[str], dict[str, str]]] = {}
+
+
+def _load_note_fields(
+    note_ids: Sequence[int],
+    required_fields: frozenset[str],
+    *,
+    prune_cache: bool = False,
+) -> dict[int, dict[str, str]]:
+    """Fetch note fields incrementally using live notesModTime + notesInfo."""
+    unique_ids = list(dict.fromkeys(note_ids))
+    if not unique_ids:
+        if prune_cache:
+            with _note_fields_lock:
+                _note_fields_cache.clear()
+        return {}
+
+    mod_entries = _get_anki_result("notesModTime", notes=unique_ids)
+    if not isinstance(mod_entries, list) or len(mod_entries) != len(unique_ids):
+        raise ValueError("AnkiConnect returned incomplete note modification times")
+
+    live_mods: dict[int, int] = {}
+    for entry in mod_entries:
+        if (
+            not isinstance(entry, dict)
+            or not isinstance(entry.get("noteId"), int)
+            or not isinstance(entry.get("mod"), int)
+        ):
+            raise RuntimeError("AnkiConnect returned invalid note modification times")
+        live_mods[entry["noteId"]] = entry["mod"]
+
+    if len(live_mods) != len(unique_ids) or any(
+        nid not in live_mods for nid in unique_ids
+    ):
+        raise ValueError("AnkiConnect returned mismatched note modification times")
+
+    resolved: dict[int, dict[str, str]] = {}
+    stale_ids: list[int] = []
+    with _note_fields_lock:
+        for nid in unique_ids:
+            mod = live_mods[nid]
+            cached = _note_fields_cache.get(nid)
+            # Anki's mod has 1-second resolution; only trust entries fetched after
+            # the modification second (plus a 1-second margin) has safely elapsed.
+            if (
+                cached is not None
+                and cached[0] == mod
+                and cached[1] > mod + 1
+                and required_fields <= cached[2]
+            ):
+                resolved[nid] = cached[3]
+            else:
+                stale_ids.append(nid)
+
+    if stale_ids:
+        fetched_at = int(time.time())
+        notes = _get_anki_result("notesInfo", notes=stale_ids)
+        if not isinstance(notes, list) or len(notes) != len(stale_ids):
+            raise ValueError("AnkiConnect returned incomplete note information")
+        fetched: dict[int, tuple[int, int, frozenset[str], dict[str, str]]] = {}
+        for expected_nid, note in zip(stale_ids, notes):
+            fields = note.get("fields") if isinstance(note, dict) else None
+            note_id = note.get("noteId") if isinstance(note, dict) else None
+            if not isinstance(fields, dict) or note_id != expected_nid:
+                raise RuntimeError("AnkiConnect returned invalid note fields")
+            extracted: dict[str, str] = {}
+            for field_name in required_fields:
+                if field_name not in fields:
+                    continue
+                field = fields[field_name]
+                if not isinstance(field, dict) or not isinstance(
+                    field.get("value"), str
+                ):
+                    raise RuntimeError(
+                        "AnkiConnect returned an invalid value for field "
+                        f"{field_name!r}"
+                    )
+                extracted[field_name] = field["value"]
+            mod = note.get("mod")
+            if not isinstance(mod, int):
+                mod = live_mods[note_id]
+            fetched[note_id] = (mod, fetched_at, required_fields, extracted)
+            resolved[note_id] = extracted
+
+        with _note_fields_lock:
+            for nid, (mod, ts, checked, values) in fetched.items():
+                existing = _note_fields_cache.get(nid)
+                if (
+                    existing is not None
+                    and existing[0] == mod
+                    and existing[1] > mod + 1
+                ):
+                    _note_fields_cache[nid] = (
+                        mod,
+                        min(existing[1], ts),
+                        existing[2] | checked,
+                        {**existing[3], **values},
+                    )
+                else:
+                    _note_fields_cache[nid] = (mod, ts, checked, values)
+
+    if prune_cache:
+        live_id_set = set(unique_ids)
+        with _note_fields_lock:
+            for nid in list(_note_fields_cache):
+                if nid not in live_id_set:
+                    del _note_fields_cache[nid]
+
+    return resolved
+
+
+def _extract_words_from_notes(
+    note_ids: Sequence[int],
+    note_fields: dict[int, dict[str, str]],
+    field_name: str,
+    source_description: str,
+) -> set[str]:
+    words = set()
+    for note_id in note_ids:
+        fields = note_fields[note_id]
+        if field_name not in fields:
+            raise RuntimeError(
+                f"Anki note {note_id} matched {source_description}, "
+                f"but does not have the configured word field {field_name!r}"
+            )
+        value = fields[field_name]
+        if value:
+            words.add(normalize_radicals(value))
+    return words
+
+
 def _validate_anki_known_sources(deck_names: list[str]) -> None:
     existing_decks = set(deck_names)
+    sources_with_queries: list[tuple[AnkiKnownSource, str]] = []
     for source in settings.anki.known_sources:
         query = _known_source_query(source, existing_decks)
-        if query is None:
-            continue
-        _get_words_from_anki_query(
-            query,
+        if query is not None:
+            sources_with_queries.append((source, query))
+    if not sources_with_queries:
+        return
+
+    actions = [
+        {"action": "findNotes", "params": {"query": query}}
+        for _, query in sources_with_queries
+    ]
+    results = _get_anki_multi_results(actions)
+    note_groups: list[tuple[AnkiKnownSource, list[int]]] = []
+    all_note_ids: list[int] = []
+    required_fields: set[str] = set()
+    for (source, _), note_ids in zip(sources_with_queries, results):
+        if not isinstance(note_ids, list):
+            raise RuntimeError("AnkiConnect returned an invalid note list")
+        note_groups.append((source, note_ids))
+        all_note_ids.extend(note_ids)
+        if note_ids:
+            required_fields.add(source.field)
+
+    if not all_note_ids:
+        return
+    note_fields = _load_note_fields(all_note_ids, frozenset(required_fields))
+    for source, note_ids in note_groups:
+        _extract_words_from_notes(
+            note_ids,
+            note_fields,
             source.field,
             f"known-word source ({_known_source_description(source)})",
         )
@@ -937,34 +1167,109 @@ def get_anki_word_sets(*, sync: bool = True) -> tuple[set[str], set[str], set[st
     """Return active and suspended destination words, plus all known words."""
     revision = coverage.anki_revision()
     if sync:
-        _get_anki_result("sync", request_timeout=None)
+        _get_anki_result("sync", request_timeout=None, notify_coverage_on_sync=False)
 
-    deck_names = _get_anki_result("deckNames")
-    if not isinstance(deck_names, list):
-        raise RuntimeError("AnkiConnect returned an invalid deck list")
-    existing_decks = set(deck_names)
-
-    deck_query = _build_anki_filter_query((settings.anki.deck,), ())
-    description = f"the destination deck {settings.anki.deck!r}"
-    active = _get_words_from_anki_query(
-        deck_query + " -is:suspended", settings.anki.fields.word, description
-    )
-    suspended = _get_words_from_anki_query(
-        deck_query + " is:suspended", settings.anki.fields.word, description
-    )
-    known_words = active | suspended
-
-    for source in settings.anki.known_sources:
-        query = _known_source_query(source, existing_decks)
-        if query is None:
-            continue
-        known_words.update(
-            _get_words_from_anki_query(
-                query,
-                source.field,
-                f"known-word source ({_known_source_description(source)})",
-            )
+    try:
+        deck_query = _build_anki_filter_query((settings.anki.deck,), ())
+        step_a_results = _get_anki_multi_results(
+            [
+                {"action": "deckNames"},
+                {
+                    "action": "findCards",
+                    "params": {"query": deck_query + " -is:suspended"},
+                },
+                {
+                    "action": "findCards",
+                    "params": {"query": deck_query + " is:suspended"},
+                },
+            ]
         )
+        deck_names = step_a_results[0]
+        if not isinstance(deck_names, list):
+            raise RuntimeError("AnkiConnect returned an invalid deck list")
+        existing_decks = set(deck_names)
+
+        active_card_ids = step_a_results[1]
+        suspended_card_ids = step_a_results[2]
+        if not isinstance(active_card_ids, list) or not isinstance(
+            suspended_card_ids, list
+        ):
+            raise RuntimeError("AnkiConnect returned an invalid card list")
+
+        sources_with_queries: list[tuple[AnkiKnownSource, str]] = []
+        for source in settings.anki.known_sources:
+            query = _known_source_query(source, existing_decks)
+            if query is not None:
+                sources_with_queries.append((source, query))
+
+        step_b_actions = []
+        if active_card_ids:
+            step_b_actions.append(
+                {"action": "cardsToNotes", "params": {"cards": active_card_ids}}
+            )
+        if suspended_card_ids:
+            step_b_actions.append(
+                {"action": "cardsToNotes", "params": {"cards": suspended_card_ids}}
+            )
+        for _, query in sources_with_queries:
+            step_b_actions.append({"action": "findNotes", "params": {"query": query}})
+
+        step_b_results = _get_anki_multi_results(step_b_actions)
+        result_index = 0
+        active_note_ids: list[int] = []
+        if active_card_ids:
+            active_note_ids = step_b_results[result_index]
+            result_index += 1
+            if not isinstance(active_note_ids, list):
+                raise RuntimeError("AnkiConnect returned an invalid note list")
+        suspended_note_ids: list[int] = []
+        if suspended_card_ids:
+            suspended_note_ids = step_b_results[result_index]
+            result_index += 1
+            if not isinstance(suspended_note_ids, list):
+                raise RuntimeError("AnkiConnect returned an invalid note list")
+
+        source_note_groups: list[tuple[AnkiKnownSource, list[int]]] = []
+        for (source, _), raw_note_ids in zip(
+            sources_with_queries, step_b_results[result_index:]
+        ):
+            if not isinstance(raw_note_ids, list):
+                raise RuntimeError("AnkiConnect returned an invalid note list")
+            source_note_groups.append((source, raw_note_ids))
+
+        all_note_ids: list[int] = [*active_note_ids, *suspended_note_ids]
+        required_fields = {settings.anki.fields.word}
+        for source, note_ids in source_note_groups:
+            all_note_ids.extend(note_ids)
+            if note_ids:
+                required_fields.add(source.field)
+
+        note_fields = _load_note_fields(
+            all_note_ids, frozenset(required_fields), prune_cache=True
+        )
+
+        description = f"the destination deck {settings.anki.deck!r}"
+        active = _extract_words_from_notes(
+            active_note_ids, note_fields, settings.anki.fields.word, description
+        )
+        suspended = _extract_words_from_notes(
+            suspended_note_ids, note_fields, settings.anki.fields.word, description
+        )
+        known_words = active | suspended
+
+        for source, note_ids in source_note_groups:
+            known_words.update(
+                _extract_words_from_notes(
+                    note_ids,
+                    note_fields,
+                    source.field,
+                    f"known-word source ({_known_source_description(source)})",
+                )
+            )
+    except Exception:
+        if sync:
+            coverage.request_anki_refresh()
+        raise
 
     coverage.remember_anki_words(known_words, expected_revision=revision)
     return active, suspended, known_words

@@ -36,13 +36,14 @@ from books.library import (
     clear_book_cache,
     load_book_cached,
     load_book_chapter_lengths,
+    load_book_summary,
     load_progress,
     load_settings,
     save_progress,
     save_settings,
 )
 from core.characters import CHINESE_RE, normalize_radicals
-from core.compression import precompressed_response
+from core.compression import conditional_dict_response, precompressed_response
 from core.config import settings
 from core.coverage import (
     manage_coverage_jobs,
@@ -58,7 +59,13 @@ from core.dependencies import postprocessor, templates
 from core.known_words import load_local_vocabulary
 from core.known_words import router as known_words_router
 from core.middleware import AuthMiddleware, PlaybackGZipMiddleware
-from core.paths import TrackId, get_book_path, get_book_progress_path, unique_temp_path
+from core.paths import (
+    TrackId,
+    get_book_dict_path,
+    get_book_path,
+    get_book_progress_path,
+    unique_temp_path,
+)
 from core.status import build_status
 from integrations.anki import (
     add_anki_note,
@@ -66,11 +73,12 @@ from integrations.anki import (
     call_anki_async,
     ensure_anki_available,
     get_anki_word_sets,
+    get_tagged_card_counts_async,
     validate_anki_configuration,
 )
 from integrations.llm_processor import (
     cancel_book_dictionary_job,
-    load_book_dict,
+    load_book_dict_with_etag,
     resume_interrupted_processing,
     schedule_book_dictionary_job,
     schedule_book_dictionary_retry,
@@ -257,9 +265,13 @@ async def save_seg_mode_api(data: SaveSegModeRequest):
 
 
 @app.get("/api/book-dict/{book_id}", response_class=JSONResponse)
-async def get_book_dict_api(book_id: UUID):
-    data = load_book_dict(str(book_id))
-    return JSONResponse(data)
+async def get_book_dict_api(request: Request, book_id: UUID):
+    book_id_string = str(book_id)
+    return await conditional_dict_response(
+        request,
+        get_book_dict_path(book_id_string),
+        lambda: load_book_dict_with_etag(book_id_string),
+    )
 
 
 class NewCardRequest(BaseModel):
@@ -341,59 +353,68 @@ async def get_books_progress_api():
     return JSONResponse(progress_by_id, headers={"Cache-Control": "no-store"})
 
 
+def _load_library_books() -> list[dict]:
+    books = []
+    if not os.path.exists(settings.paths.library):
+        return books
+
+    for item in os.listdir(settings.paths.library):
+        try:
+            book_path = get_book_path(item)
+        except ValueError:
+            continue
+        if not os.path.isdir(book_path):
+            continue
+
+        book = load_book_summary(item)
+        if not book:
+            continue
+
+        last_read_time, progress_percentage = _book_progress_snapshot(item)
+
+        cover_image = os.path.basename(book.cover_image or "")
+        cover_path = get_book_path(item, "images", cover_image)
+        cover_url = (
+            f"/read/{item}/images/{cover_image}"
+            if cover_image and os.path.isfile(cover_path)
+            else None
+        )
+
+        language = book.display_language
+        books.append(
+            {
+                "id": item,
+                "title": book.title,
+                "language": language,
+                "title_language": book.title_language,
+                "authors": [
+                    (name, language if CHINESE_RE.search(name) else None)
+                    for name in book.authors
+                ],
+                "chapters": book.chapter_count,
+                "character_count": book.character_count,
+                "tagged_cards_count": 0,
+                "cover_url": cover_url,
+                "cover_palette": int(UUID(item)) % 12,
+                "processed_at": book.processed_at,
+                "last_read_time": last_read_time,
+                "progress_percentage": progress_percentage,
+            }
+        )
+    return books
+
+
 @app.get("/", response_class=HTMLResponse)
 async def library_view(request: Request):
     """Lists all available processed books."""
-    books = []
+    books = await asyncio.to_thread(_load_library_books)
 
-    if os.path.exists(settings.paths.library):
-        for item in os.listdir(settings.paths.library):
-            try:
-                book_path = get_book_path(item)
-            except ValueError:
-                continue
-            if os.path.isdir(book_path):
-                book = load_book_cached(item)
-                if not book:
-                    continue
-
-                tagged_card_ids = []
-                if settings.anki.enabled:
-                    tagged_card_ids = await call_anki_async(
-                        "findCards", query=f"tag:{settings.anki.tags.app}-{item}"
-                    )
-
-                last_read_time, progress_percentage = _book_progress_snapshot(item)
-
-                cover_image = os.path.basename(getattr(book, "cover_image", None) or "")
-                cover_path = get_book_path(item, "images", cover_image)
-                cover_url = (
-                    f"/read/{item}/images/{cover_image}"
-                    if cover_image and os.path.isfile(cover_path)
-                    else None
-                )
-
-                language = book.metadata.display_language
-                books.append(
-                    {
-                        "id": item,
-                        "title": book.metadata.title,
-                        "language": language,
-                        "title_language": book.metadata.title_language,
-                        "authors": [
-                            (name, language if CHINESE_RE.search(name) else None)
-                            for name in book.metadata.authors
-                        ],
-                        "chapters": len(book.spine),
-                        "character_count": getattr(book, "character_count", 0),
-                        "tagged_cards_count": len(tagged_card_ids),
-                        "cover_url": cover_url,
-                        "cover_palette": int(UUID(item)) % 12,
-                        "processed_at": book.processed_at,
-                        "last_read_time": last_read_time,
-                        "progress_percentage": progress_percentage,
-                    }
-                )
+    if settings.anki.enabled and books:
+        card_counts = await get_tagged_card_counts_async(
+            [item["id"] for item in books]
+        )
+        for item in books:
+            item["tagged_cards_count"] = card_counts.get(item["id"], 0)
 
     coverage = saved_library("books") if settings.anki.enabled else {}
     for item in books:
@@ -615,8 +636,8 @@ async def redirect_to_latest_book():
                 continue
 
     for _, book_id in sorted(candidates, reverse=True):
-        book = load_book_cached(book_id)
-        if book and book.spine:
+        summary = await asyncio.to_thread(load_book_summary, book_id)
+        if summary and summary.chapter_count > 0:
             return await redirect_to_last_read(UUID(book_id))
 
     return RedirectResponse(url="/", status_code=303)
@@ -635,7 +656,7 @@ async def redirect_to_last_read(book_id: UUID):
 async def read_chapter(request: Request, book_id: UUID, chapter_index: int):
     """The main reader interface."""
     book_id_string = str(book_id)
-    book = load_book_cached(book_id_string)
+    book = await asyncio.to_thread(load_book_cached, book_id_string)
     if not book:
         raise HTTPException(status_code=404, detail="Book not found")
 
@@ -656,7 +677,9 @@ async def read_chapter(request: Request, book_id: UUID, chapter_index: int):
     suspended_words = set()
     known_words = set()
     if settings.anki.enabled:
-        active_words, suspended_words, known_words = get_anki_word_sets()
+        active_words, suspended_words, known_words = await asyncio.to_thread(
+            get_anki_word_sets
+        )
 
     preferences = load_settings()
     seg_mode = preferences.get("seg_mode", "i1")

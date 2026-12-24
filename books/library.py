@@ -3,9 +3,10 @@ import logging
 import math
 import os
 import pickle
+import threading
 from collections.abc import Sequence
+from dataclasses import dataclass
 from functools import lru_cache
-from typing import Optional
 
 from books.book import Book
 from core.paths import (
@@ -17,12 +18,22 @@ from core.paths import (
 logger = logging.getLogger(__name__)
 
 
-@lru_cache(maxsize=10)
-def load_book_cached(folder_name: str) -> Optional[Book]:
-    """
-    Loads the book from the pickle file.
-    Cached so we don't re-read the disk on every click.
-    """
+@dataclass(frozen=True)
+class BookSummary:
+    """Lightweight book metadata cached for library views without pinning HTML."""
+
+    title: str
+    authors: tuple[str, ...]
+    display_language: str
+    title_language: str | None
+    chapter_count: int
+    character_count: int
+    cover_image: str | None
+    processed_at: str
+    chapter_lengths: tuple[int, ...]
+
+
+def _read_book_pickle(folder_name: str) -> Book | None:
     try:
         file_path = get_book_path(folder_name, "book.pkl")
     except ValueError:
@@ -32,28 +43,73 @@ def load_book_cached(folder_name: str) -> Optional[Book]:
 
     try:
         with open(file_path, "rb") as f:
-            book = pickle.load(f)
-        return book
+            return pickle.load(f)
     except Exception:
         logger.exception(f"Error loading book {folder_name}")
         return None
 
 
+_cache_lock = threading.Lock()
+_cache_generation = 0
+
+
+@lru_cache(maxsize=10)
+def _load_book_cached(generation: int, folder_name: str) -> Book | None:
+    return _read_book_pickle(folder_name)
+
+
+def load_book_cached(folder_name: str) -> Book | None:
+    """
+    Loads the book from the pickle file.
+    Cached so we don't re-read the disk on every click.
+    """
+    with _cache_lock:
+        generation = _cache_generation
+    return _load_book_cached(generation, folder_name)
+
+
 @lru_cache(maxsize=512)
-def load_book_chapter_lengths(folder_name: str) -> tuple[int, ...] | None:
-    """Caches per-chapter character counts without pinning full Book HTML in RAM."""
-    book = load_book_cached(folder_name)
+def _load_book_summary(generation: int, folder_name: str) -> BookSummary | None:
+    book = _read_book_pickle(folder_name)
     if not book:
         return None
-    return tuple(
-        max(0, getattr(chapter, "chapter_characters", 0)) for chapter in book.spine
+    return BookSummary(
+        title=book.metadata.title,
+        authors=tuple(book.metadata.authors),
+        display_language=book.metadata.display_language,
+        title_language=book.metadata.title_language,
+        chapter_count=len(book.spine),
+        character_count=getattr(book, "character_count", 0),
+        cover_image=getattr(book, "cover_image", None),
+        processed_at=book.processed_at,
+        chapter_lengths=tuple(
+            max(0, getattr(chapter, "chapter_characters", 0)) for chapter in book.spine
+        ),
     )
+
+
+def load_book_summary(folder_name: str) -> BookSummary | None:
+    """Caches lightweight book metadata without pinning full Book HTML in RAM."""
+    with _cache_lock:
+        generation = _cache_generation
+    return _load_book_summary(generation, folder_name)
+
+
+def load_book_chapter_lengths(folder_name: str) -> tuple[int, ...] | None:
+    """Returns cached per-chapter character counts without pinning full Book HTML."""
+    summary = load_book_summary(folder_name)
+    if not summary:
+        return None
+    return summary.chapter_lengths
 
 
 def clear_book_cache() -> None:
     """Clears all cached book data after library mutations."""
-    load_book_cached.cache_clear()
-    load_book_chapter_lengths.cache_clear()
+    global _cache_generation
+    with _cache_lock:
+        _cache_generation += 1
+        _load_book_cached.cache_clear()
+        _load_book_summary.cache_clear()
 
 
 def save_progress(book_id: str, chapter_index: int, scroll_percentage: float = 0.0):

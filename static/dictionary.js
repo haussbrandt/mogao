@@ -424,14 +424,20 @@ async function initializeDictionary() {
   const base = fetchBaseDictionary();
   const url = window.MOGAO_CONFIG?.generatedDictionaryUrl;
   let initialWords;
-  // Include early book words in the first pass, but never wait for them.
+  let initialGenerated = null;
+  let initialGeneratedDone = false;
+  let annotated = false;
   if (url) {
-    loadGeneratedDictionary(url, words => {
+    initialGenerated = loadGeneratedDictionary(url, words => {
       if (!localDict) initialWords = words;
-      else if (replaceGeneratedDictionaryWords(words)) {
+      else if (replaceGeneratedDictionaryWords(words) && annotated) {
         window.reannotateWithNewDict?.(segmentationDict);
       }
-    }).catch(error => console.warn("[dictionary] book dictionary unavailable", error));
+    })
+      .catch(error => console.warn("[dictionary] book dictionary unavailable", error))
+      .finally(() => {
+        initialGeneratedDone = true;
+      });
   }
 
   const { entries, maxLength, special } = await base;
@@ -445,6 +451,22 @@ async function initializeDictionary() {
   for (const word of special) indexSpelling(word);
   if (initialWords) replaceGeneratedDictionaryWords(initialWords);
   if (segmentationDict) {
+    // Wait briefly for the generated dictionary before the first annotation
+    // pass so we avoid double-segmenting without delaying base lookups.
+    if (initialGenerated && !initialGeneratedDone) {
+      let timer;
+      try {
+        await Promise.race([
+          initialGenerated,
+          new Promise(resolve => {
+            timer = setTimeout(resolve, 150);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    annotated = true;
     await annotateBookContent(segmentationDict, buildKnownSet());
     initStatsButton(content);
   }

@@ -9,7 +9,7 @@ from functools import lru_cache
 from pathlib import Path
 from uuid import UUID
 
-from books.library import load_book_cached
+from books.library import load_book_summary
 from core.config import PROJECT_ROOT, settings
 from core.logging_config import get_recent_issues
 from core.paths import (
@@ -141,9 +141,9 @@ def _load_content_inventory(
     """Load cached titles, invalidating them when content metadata changes."""
     books = []
     for book_id, *_ in book_signature:
-        book = load_book_cached(book_id)
+        book = load_book_summary(book_id)
         if book:
-            books.append((book_id, book.metadata.title))
+            books.append((book_id, book.title))
 
     videos = []
     for video_id, _, _, has_subtitles in video_signature:
