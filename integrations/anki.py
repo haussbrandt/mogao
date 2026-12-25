@@ -513,19 +513,9 @@ async def call_llm_batch(api_key, batch_data):
         return []
 
 
-_http_local = threading.local()
-
-
-def _anki_session() -> requests.Session:
-    session = getattr(_http_local, "session", None)
-    if session is None:
-        session = requests.Session()
-        _http_local.session = session
-    return session
-
-
 def call_anki(action, *, request_timeout=None, **params):
-    return _anki_session().post(
+    # AnkiConnect doesn't support keep-alive, so don't use requests.Session.
+    return requests.post(
         settings.anki.url,
         json={"action": action, "params": params, "version": 6},
         timeout=request_timeout,
