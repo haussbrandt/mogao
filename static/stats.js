@@ -1,4 +1,9 @@
 function computeStats(root) {
+  if (typeof window.getCachedSegmentStats === "function") {
+    const cached = window.getCachedSegmentStats(root);
+    if (cached) return cached;
+  }
+
   function countStatus(status) {
     const tokenIds = new Set();
     let untracked = 0;
@@ -19,17 +24,28 @@ function computeStats(root) {
   };
 }
 
+let lastStatsKey = null;
+
 function refreshStatsPopup(bookContent) {
   const statsPopup = document.getElementById("stats-popup");
   if (!statsPopup) return;
 
   const s = computeStats(bookContent);
+  const inProgress =
+    typeof window.isSegmentAnnotationInProgress === "function" &&
+    window.isSegmentAnnotationInProgress(bookContent);
+  const statsKey = `${s.known}:${s.i1}:${s.unknown}:${s.oov}:${inProgress ? 1 : 0}`;
+  if (statsKey === lastStatsKey && statsPopup.childElementCount > 0) return;
+  lastStatsKey = statsKey;
+
   const total = s.known + s.i1 + s.unknown + s.oov;
   const pct = total ? Math.round((s.known / total) * 100) : 0;
 
   const title = document.createElement("div");
   title.style.cssText = "font-weight:bold;margin-bottom:4px;";
-  title.textContent = "Word Coverage";
+  title.textContent = inProgress
+    ? "Word Coverage (calculating…)"
+    : "Word Coverage";
 
   const rows = [
     { color: "#4caf50", label: "Known", count: s.known, suffix: `(${pct}%)` },
@@ -62,7 +78,9 @@ function initStatsButton(bookContent) {
   if (!statsBtn || !statsPopup || statsBtn.dataset.segInitialized) return;
 
   statsBtn.addEventListener("click", (event) => {
-    statsPopup.classList.toggle("visible");
+    if (statsPopup.classList.toggle("visible")) {
+      refreshStatsPopup(bookContent);
+    }
     event.stopPropagation();
   });
 

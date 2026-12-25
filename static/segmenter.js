@@ -6,6 +6,8 @@ const NO_FREQ_UNKNOWN = 8000;
 // Treat numerically equal path costs as ties before comparing segment counts.
 const RANK_EPSILON = 1e-10;
 const NUMBERS = new Set("零一二三四五六七八九十百千万亿两萬億兩〇");
+const BU_IDIOMS = new Set(["不得了", "不要紧", "不要緊", "不得不", "不由得"]);
+const ANNOTATION_CHUNK_BUDGET_MS = 8;
 let _known = null;
 
 const PUNCT_RE =
@@ -16,9 +18,17 @@ function isPunct(s) {
   return s.length > 0 && (PUNCT_RE.test(s) || NUMBER_RE.test(s));
 }
 
+function isAllNumbers(word) {
+  if (word.length === 0) return false;
+  for (const ch of word) {
+    if (!NUMBERS.has(ch)) return false;
+  }
+  return true;
+}
+
 function isCompositionallyKnown(word, known) {
   // Pure Chinese numbers: 一百, 三十四, 两千, 零...
-  if (word.length > 0 && [...word].every((ch) => NUMBERS.has(ch))) {
+  if (isAllNumbers(word)) {
     return true;
   }
 
@@ -29,16 +39,31 @@ function isCompositionallyKnown(word, known) {
 
   // 第X ordinals: 第一, 第二, 第三...
   if (word.length >= 2 && word.startsWith("第")) {
-    return [...word.slice(1)].every((ch) => NUMBERS.has(ch));
+    return isAllNumbers(word.slice(1));
   }
 
   // 不 + known word negation (skip known idioms)
-  const BU_IDIOMS = new Set(["不得了", "不要紧", "不要緊", "不得不", "不由得"]);
   if (word.length >= 2 && word.startsWith("不") && !BU_IDIOMS.has(word)) {
     return known.has(word.slice(1));
   }
 
   return false;
+}
+
+function compositionalMetadata(word) {
+  if (isAllNumbers(word)) {
+    return { alwaysKnown: true, compBase: null };
+  }
+  if (word.length >= 2 && /[们們]$/u.test(word)) {
+    return { alwaysKnown: false, compBase: word.slice(0, -1) };
+  }
+  if (word.length >= 2 && word.startsWith("第")) {
+    return { alwaysKnown: isAllNumbers(word.slice(1)), compBase: null };
+  }
+  if (word.length >= 2 && word.startsWith("不") && !BU_IDIOMS.has(word)) {
+    return { alwaysKnown: false, compBase: word.slice(1) };
+  }
+  return { alwaysKnown: false, compBase: null };
 }
 
 function buildKnownSet() {
@@ -81,64 +106,102 @@ function longWordLengths(dict) {
   return lengths;
 }
 
-// DP Segmentation
-function segment({key: sentence, ranges}, dict, longLengths = longWordLengths(dict)) {
+// DP Segmentation using typed-array backpointers (no intermediate words array copies)
+function segment({ key: sentence, ranges }, dict, longLengths = longWordLengths(dict)) {
   let lastGap = 0;
   const chars = [...sentence];
   const n = chars.length;
-  // DP costs use code points. Slices and DOM ranges use UTF-16 offsets.
-  const offsets = [0];
-  for (const ch of chars) offsets.push(offsets.at(-1) + ch.length);
   if (n === 0) return [];
+  // DP costs use code points. Slices and DOM ranges use UTF-16 offsets.
+  const offsets = new Int32Array(n + 1);
+  for (let k = 0; k < n; k++) offsets[k + 1] = offsets[k] + chars[k].length;
 
-  const dp = new Array(n + 1).fill(null);
-  dp[0] = { oov: 0, logRank: 0, segs: 0, words: [] };
+  const INF = 0x7fffffff;
+  const dpOov = new Int32Array(n + 1);
+  const dpLogRank = new Float64Array(n + 1);
+  const dpSegs = new Int32Array(n + 1);
+  const dpPrev = new Int32Array(n + 1);
+  dpOov.fill(INF);
+  dpOov[0] = 0;
+  dpLogRank[0] = 0;
+  dpSegs[0] = 0;
+  dpPrev[0] = -1;
 
   for (let i = 1; i <= n; i++) {
     // Only dictionary matches may cross a skipped gap.
     if (i > 1 && ranges[i - 1][0] > ranges[i - 2][1]) lastGap = i - 1;
     const extra = longLengths.get(chars[i - 1]);
-    const limit = extra ? Math.max(...extra.keys()) : MAX_WORD_LEN;
-    for (let j = Math.max(0, i - limit); j < i; j++) {
+    let limit = MAX_WORD_LEN;
+    if (extra) {
+      for (const len of extra.keys()) {
+        if (len > limit) limit = len;
+      }
+    }
+    const jStart = i > limit ? i - limit : 0;
+    let bestOov = INF;
+    let bestLogRank = 0;
+    let bestSegs = 0;
+    let bestPrev = -1;
+
+    for (let j = jStart; j < i; j++) {
+      if (dpOov[j] === INF) continue;
       const length = i - j;
       if (length > MAX_WORD_LEN && !extra.has(length)) continue;
       const word = sentence.slice(offsets[j], offsets[i]);
-      if ((j < lastGap || length > MAX_WORD_LEN) && !dict[word]) continue;
+      const entry = dict[word];
+      if ((j < lastGap || length > MAX_WORD_LEN) && !entry) continue;
 
       let oovAdd, rankAdd;
       if (isPunct(word)) {
         oovAdd = 0;
         rankAdd = 0;
-      } else if (dict[word]) {
+      } else if (entry) {
         oovAdd = 0;
-        const rank = dict[word].f ?? NO_FREQ_UNKNOWN;
+        const rank = entry.f ?? NO_FREQ_UNKNOWN;
         rankAdd = Math.log(rank + 1) - LENGTH_BONUS * (length - 1);
       } else {
         oovAdd = length;
         rankAdd = OOV_PENALTY * length;
       }
 
-      const c = {
-        oov: dp[j].oov + oovAdd,
-        logRank: dp[j].logRank + rankAdd,
-        segs: dp[j].segs + 1,
-        words: [...dp[j].words, word],
-      };
+      const candOov = dpOov[j] + oovAdd;
+      const candLogRank = dpLogRank[j] + rankAdd;
+      const candSegs = dpSegs[j] + 1;
 
       if (
-        !dp[i] ||
-        c.oov < dp[i].oov ||
-        (c.oov === dp[i].oov && c.logRank < dp[i].logRank - RANK_EPSILON) ||
-        (c.oov === dp[i].oov &&
-          Math.abs(c.logRank - dp[i].logRank) <= RANK_EPSILON &&
-          c.segs < dp[i].segs)
+        bestPrev === -1 ||
+        candOov < bestOov ||
+        (candOov === bestOov && candLogRank < bestLogRank - RANK_EPSILON) ||
+        (candOov === bestOov &&
+          Math.abs(candLogRank - bestLogRank) <= RANK_EPSILON &&
+          candSegs < bestSegs)
       ) {
-        dp[i] = c;
+        bestOov = candOov;
+        bestLogRank = candLogRank;
+        bestSegs = candSegs;
+        bestPrev = j;
       }
+    }
+
+    if (bestPrev !== -1) {
+      dpOov[i] = bestOov;
+      dpLogRank[i] = bestLogRank;
+      dpSegs[i] = bestSegs;
+      dpPrev[i] = bestPrev;
     }
   }
 
-  return dp[n]?.words ?? [...sentence];
+  if (dpOov[n] === INF) return [...sentence];
+
+  const words = [];
+  let cur = n;
+  while (cur > 0) {
+    const prev = dpPrev[cur];
+    words.push(sentence.slice(offsets[prev], offsets[cur]));
+    cur = prev;
+  }
+  words.reverse();
+  return words;
 }
 
 // Classification
@@ -154,6 +217,41 @@ function classifyWord(word, dict, known) {
   if (!dict[word]) return "oov";
   if (isCompositionallyKnown(word, known)) return "known";
   return "unknown";
+}
+
+function classifyCachedToken(tok, known) {
+  if (tok.isPunct) return "punct";
+  if (known.has(tok.word)) return "known";
+  if (!tok.inDict) return "oov";
+  if (tok.alwaysKnown) return "known";
+  if (tok.compBase !== null && known.has(tok.compBase)) return "known";
+  return "unknown";
+}
+
+function classifySentenceTokens(tokens, known) {
+  let hasOov = false;
+  let uniqueUnknown = null;
+  let multipleUnknowns = false;
+
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    const status = classifyCachedToken(tok, known);
+    tok.nextStatus = status;
+    if (status === "oov") {
+      hasOov = true;
+    } else if (status === "unknown") {
+      if (uniqueUnknown === null) uniqueUnknown = tok.word;
+      else if (uniqueUnknown !== tok.word) multipleUnknowns = true;
+    }
+  }
+
+  if (uniqueUnknown !== null && !multipleUnknowns && !hasOov) {
+    for (let i = 0; i < tokens.length; i++) {
+      if (tokens[i].nextStatus === "unknown") {
+        tokens[i].nextStatus = "i1";
+      }
+    }
+  }
 }
 
 /**
@@ -200,7 +298,24 @@ function getTextBlock(node, root) {
   return root;
 }
 
-function analyzeText(text, dict, known, nextTokenId, longLengths) {
+// Cached segmented sentences, span references, and live coverage counts for the
+// active book content root. Allows in-place className updates when known words
+// change and O(1) chapter stats without full-DOM querySelectorAll scans.
+let cachedRoot = null;
+let cachedSentences = [];
+let cachedStats = { known: 0, i1: 0, unknown: 0, oov: 0 };
+let annotationRunId = 0;
+let annotationInProgress = false;
+let activeAnnotationPromise = Promise.resolve();
+
+function resetCache(root) {
+  cachedRoot = root;
+  cachedSentences = [];
+  cachedStats = { known: 0, i1: 0, unknown: 0, oov: 0 };
+  annotationInProgress = false;
+}
+
+function analyzeText(text, dict, known, nextTokenId, longLengths, cacheTokens) {
   const tokens = [];
   let sentenceStart = 0;
 
@@ -208,17 +323,50 @@ function analyzeText(text, dict, known, nextTokenId, longLengths) {
     const source = comparisonText(sentence);
     const ranges = source.ranges;
     let cursor = 0;
-    for (const { word, status } of analyzeSentence(source, dict, known, longLengths)) {
+    const segWords = segment(source, dict, longLengths);
+    const sentenceTokens = new Array(segWords.length);
+
+    for (let i = 0; i < segWords.length; i++) {
+      const word = segWords[i];
+      const punct = isPunct(word);
+      const inDict = !punct && Boolean(dict[word]);
+      const { alwaysKnown, compBase } = inDict
+        ? compositionalMetadata(word)
+        : { alwaysKnown: false, compBase: null };
       const tokenStart = sentenceStart + ranges[cursor][0];
       cursor += [...word].length;
       const end = sentenceStart + ranges[cursor - 1][1];
-      tokens.push({
+      const highlight = !punct && CHINESE_RE.test(word);
+
+      sentenceTokens[i] = {
+        word,
+        isPunct: punct,
+        inDict,
+        alwaysKnown,
+        compBase,
         start: tokenStart,
         end,
-        highlight: status !== "punct" && CHINESE_RE.test(word),
-        status,
+        highlight,
+        status: null,
+        nextStatus: null,
         id: String(nextTokenId.value++),
-      });
+        spans: highlight ? [] : null,
+      };
+    }
+
+    classifySentenceTokens(sentenceTokens, known);
+
+    for (let i = 0; i < sentenceTokens.length; i++) {
+      const tok = sentenceTokens[i];
+      tok.status = tok.nextStatus;
+      tokens.push(tok);
+      if (cacheTokens && tok.highlight) {
+        cachedStats[tok.status]++;
+      }
+    }
+
+    if (cacheTokens) {
+      cachedSentences.push(sentenceTokens);
     }
     sentenceStart += sentence.length;
   }
@@ -226,12 +374,28 @@ function analyzeText(text, dict, known, nextTokenId, longLengths) {
   return tokens;
 }
 
-function annotateTextNodes(nodes, dict, known, nextTokenId, longLengths) {
+function annotateTextNodes(
+  nodes,
+  dict,
+  known,
+  nextTokenId,
+  longLengths,
+  cacheTokens = false,
+) {
   const raw = nodes.map((node) => node.textContent).join("");
-  const text = nodes[0].parentElement.closest("pre") ? raw : raw.replace(/[\r\n]/g, " ");
+  const text = nodes[0].parentElement.closest("pre")
+    ? raw
+    : raw.replace(/[\r\n]/g, " ");
   if (!CHINESE_RE.test(text)) return;
 
-  const tokens = analyzeText(text, dict, known, nextTokenId, longLengths);
+  const tokens = analyzeText(
+    text,
+    dict,
+    known,
+    nextTokenId,
+    longLengths,
+    cacheTokens,
+  );
   let nodeStart = 0;
   let tokenIndex = 0;
 
@@ -270,6 +434,9 @@ function annotateTextNodes(nodes, dict, known, nextTokenId, longLengths) {
         span.className = STATUS_CLASS[token.status];
         span.dataset.segToken = token.id;
         span.textContent = fragmentText;
+        if (cacheTokens && token.spans) {
+          token.spans.push(span);
+        }
         frag.appendChild(span);
       }
 
@@ -288,7 +455,7 @@ function annotateTextNodes(nodes, dict, known, nextTokenId, longLengths) {
   }
 }
 
-function annotateNode(root, dict, known) {
+function collectNodeGroups(root) {
   const walker = document.createTreeWalker(
     root,
     NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT,
@@ -320,20 +487,184 @@ function annotateNode(root, dict, known) {
     }
     const block = getTextBlock(node, root);
     if (!currentGroup || currentGroup.block !== block) {
-      currentGroup = { block, nodes: [] };
+      currentGroup = { block, nodes: [], hasHan: false };
       nodeGroups.push(currentGroup);
+    }
+    if (!currentGroup.hasHan && CHINESE_RE.test(node.textContent)) {
+      currentGroup.hasHan = true;
     }
     currentGroup.nodes.push(node);
   }
 
+  return nodeGroups.filter((group) => group.hasHan);
+}
+
+function findVisibleGroupRange(nodeGroups, root) {
+  if (nodeGroups.length === 0) return [0, 0];
+  const mainEl = document.getElementById("main");
+  if (!mainEl) return [0, Math.min(nodeGroups.length, 20)];
+
+  const containerRect = mainEl.getBoundingClientRect();
+  const buffer = containerRect.height * 0.5;
+  const topBound = containerRect.top - buffer;
+  const bottomBound = containerRect.bottom + buffer;
+
+  function linearVisibleRange() {
+    let start = -1;
+    let end = 0;
+    for (let i = 0; i < nodeGroups.length; i++) {
+      const rect = nodeGroups[i].block.getBoundingClientRect();
+      if (rect.height <= 0 && rect.width <= 0) continue;
+      if (rect.bottom >= topBound && rect.top <= bottomBound) {
+        if (start === -1) start = i;
+        end = i + 1;
+      }
+    }
+    return start === -1 ? [0, Math.min(nodeGroups.length, 20)] : [start, end];
+  }
+
+  // Binary search requires monotonic, visible block rects. Fall back to a
+  // linear scan for root-level text, tables (which may have rowspan), or
+  // hidden elements.
+  const canBinarySearch = !nodeGroups.some(
+    (g) => g.block === root || g.block.closest("table"),
+  );
+  if (!canBinarySearch) return linearVisibleRange();
+
+  let lo = 0;
+  let hi = nodeGroups.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    const rect = nodeGroups[mid].block.getBoundingClientRect();
+    if (rect.height <= 0 && rect.width <= 0) return linearVisibleRange();
+    if (rect.bottom < topBound) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+
+  const start = lo;
+  let end = start;
+  while (end < nodeGroups.length) {
+    const rect = nodeGroups[end].block.getBoundingClientRect();
+    if (rect.height <= 0 && rect.width <= 0) {
+      end++;
+      continue;
+    }
+    if (rect.top > bottomBound) break;
+    end++;
+  }
+  return [start, end];
+}
+
+function annotateNode(root, dict, known) {
+  const runId = ++annotationRunId;
+  resetCache(root);
+
+  const nodeGroups = collectNodeGroups(root);
   const longLengths = longWordLengths(dict);
   const nextTokenId = { value: 0 };
-  for (const { nodes } of nodeGroups) {
-    annotateTextNodes(nodes, dict, known, nextTokenId, longLengths);
+
+  const [visStart, visEnd] = findVisibleGroupRange(nodeGroups, root);
+
+  // Annotate visible (plus buffer) blocks synchronously so highlights appear immediately.
+  for (let i = visStart; i < visEnd; i++) {
+    annotateTextNodes(
+      nodeGroups[i].nodes,
+      dict,
+      known,
+      nextTokenId,
+      longLengths,
+      true,
+    );
+  }
+
+  // Queue remaining blocks expanding outward from the viewport (below first, then above).
+  const remaining = [];
+  for (let i = visEnd; i < nodeGroups.length; i++) remaining.push(nodeGroups[i]);
+  for (let i = visStart - 1; i >= 0; i--) remaining.push(nodeGroups[i]);
+
+  if (remaining.length === 0) {
+    if (typeof refreshStatsPopup === "function") {
+      refreshStatsPopup(root);
+    }
+    activeAnnotationPromise = Promise.resolve();
+    return activeAnnotationPromise;
+  }
+
+  let idx = 0;
+  annotationInProgress = true;
+  activeAnnotationPromise = new Promise((resolve) => {
+    function processChunk() {
+      if (runId !== annotationRunId) {
+        resolve();
+        return;
+      }
+      const liveKnown = _known || known;
+      const chunkStart = performance.now();
+      while (idx < remaining.length) {
+        annotateTextNodes(
+          remaining[idx].nodes,
+          dict,
+          liveKnown,
+          nextTokenId,
+          longLengths,
+          true,
+        );
+        idx++;
+        if (performance.now() - chunkStart >= ANNOTATION_CHUNK_BUDGET_MS) break;
+      }
+
+      if (idx < remaining.length) {
+        setTimeout(processChunk, 0);
+      } else {
+        annotationInProgress = false;
+        if (typeof refreshStatsPopup === "function") {
+          refreshStatsPopup(root);
+        }
+        resolve();
+      }
+    }
+
+    setTimeout(processChunk, 0);
+  });
+
+  return activeAnnotationPromise;
+}
+
+function reclassifyCachedAnnotations() {
+  if (!cachedRoot || !_known) return;
+
+  for (let s = 0; s < cachedSentences.length; s++) {
+    const tokens = cachedSentences[s];
+    classifySentenceTokens(tokens, _known);
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
+      if (tok.status !== tok.nextStatus) {
+        if (tok.highlight) {
+          cachedStats[tok.status]--;
+          cachedStats[tok.nextStatus]++;
+          const cls = STATUS_CLASS[tok.nextStatus];
+          for (let j = 0; j < tok.spans.length; j++) {
+            tok.spans[j].className = cls;
+          }
+        }
+        tok.status = tok.nextStatus;
+      }
+    }
+  }
+
+  if (typeof refreshStatsPopup === "function") {
+    refreshStatsPopup(cachedRoot);
   }
 }
 
 function stripAnnotations(root) {
+  if (root === cachedRoot) {
+    annotationRunId++;
+    resetCache(null);
+  }
   for (const span of root.querySelectorAll(ANNOTATION_SELECTOR)) {
     const p = span.parentNode;
     while (span.firstChild) p.insertBefore(span.firstChild, span);
@@ -397,16 +728,26 @@ async function annotateBookContent(dict, known) {
     bookContent.setAttribute("data-seg-mode", "i1");
   }
 
-  // Parse text only once; TreeWalker ignores elements already wrapped in '.seg-'
+  // Visible blocks annotate synchronously; off-screen blocks continue in chunks.
   annotateNode(bookContent, dict, known);
   buildUI(bookContent);
 }
+
+window.getCachedSegmentStats = function (root) {
+  if (!cachedRoot || (root && root !== cachedRoot)) return null;
+  return { ...cachedStats };
+};
+
+window.isSegmentAnnotationInProgress = function (root) {
+  return annotationInProgress && (!root || root === cachedRoot);
+};
 
 window.reannotateWithNewDict = function (newDict) {
   if (!newDict || !_known) return;
   const bookContent = document.querySelector(".book-content");
   if (!bookContent) return;
 
+  annotationRunId++;
   stripAnnotations(bookContent);
   annotateNode(bookContent, newDict, _known);
   if (typeof refreshStatsPopup === "function") {
@@ -419,11 +760,19 @@ window.markWordKnown = function (word) {
 
   window.MOGAO_CONFIG.knownWords.push(word);
   _known.add(comparisonKey(word));
-  window.reannotateWithNewDict(segmentationDict);
+  if (cachedRoot) {
+    reclassifyCachedAnnotations();
+  } else {
+    window.reannotateWithNewDict(segmentationDict);
+  }
 };
 
 window.addEventListener("mogao:known-words-changed", () => {
   if (!_known) return;
   _known = buildKnownSet();
-  window.reannotateWithNewDict(segmentationDict);
+  if (cachedRoot) {
+    reclassifyCachedAnnotations();
+  } else {
+    window.reannotateWithNewDict(segmentationDict);
+  }
 });
