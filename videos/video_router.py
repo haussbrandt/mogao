@@ -947,7 +947,6 @@ def extract_embedded_subtitles(
 def select_subtitles(temp_filename: Path) -> dict[Script, tuple[Path, str]]:
     base = temp_filename.with_suffix("")
     best = {}
-    generic_text = ""
     for source in sorted(base.parent.glob(f"{base.name}.*.*")):
         # yt-dlp can keep the output extension (subtitles.mp4.zh-Hans.srt)
         # or replace it (subtitles.zh-Hans.srt), depending on the video format.
@@ -966,16 +965,17 @@ def select_subtitles(temp_filename: Path) -> dict[Script, tuple[Path, str]]:
             logger.warning("Skipping unreadable subtitles %s", source, exc_info=True)
             continue
         if score > 0.5 and (script not in best or (priority, score) > best[script][:2]):
-            best[script] = (priority, score, path, tag)
-            if script is None:
-                generic_text = chars
-    # A generic tag is a fallback, never evidence of a second script.
-    if len(best) == 1 and None in best:
-        # A single distinguishing character could be a variant or a typo.
-        language = display_language(Counter(generic_text), "zh-Hans", min_balance=2)
-        script = "traditional" if language == "zh-Hant" else "simplified"
-        return {script: (best[None][2], language)}
-    return {script: best[script][2:] for script in SCRIPTS if script in best}
+            best[script] = (priority, score, path, tag, chars)
+    selected = {script: best[script][2:4] for script in SCRIPTS if script in best}
+    if None in best and len(selected) < len(SCRIPTS):
+        generic_path, _, generic_text = best[None][2:]
+        if generic_text not in {best[script][4] for script in selected}:
+            fallback = "zh-Hans" if not selected else "zh"
+            language = display_language(Counter(generic_text), fallback, min_balance=2)
+            detected, _ = script_hint(language)
+            if detected and detected not in selected:
+                selected[detected] = (generic_path, language)
+    return {script: selected[script] for script in SCRIPTS if script in selected}
 
 
 def _source_identity(info: dict, url: str) -> tuple[str, str]:
