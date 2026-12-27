@@ -22,7 +22,7 @@ class CoverageData {
     return data?.revision === this.revisions.get(id) ? data : null;
   }
 
-  async load(id) {
+  async load(id, priority = "auto") {
     const cached = this.peek(id);
     if (cached) return cached;
     const revision = this.revisions.get(id);
@@ -30,11 +30,11 @@ class CoverageData {
     if (this.pending.has(key)) return this.pending.get(key);
     const request = (async () => {
       const query = revision ? `?revision=${encodeURIComponent(revision)}` : "";
-      const response = await fetch(`/api/coverage/${this.kind}/${id}${query}`);
+      const response = await fetch(`/api/coverage/${this.kind}/${id}${query}`, { priority });
       if (!response.ok) throw new Error("Could not load vocabulary coverage.");
       const result = await response.json();
       // A vocabulary update during the download must not restore old results.
-      if (this.revisions.get(id) !== revision) return this.load(id);
+      if (this.revisions.get(id) !== revision) return this.load(id, priority);
       if (result.status === "ready" || result.status === "empty") {
         this.revisions.set(id, result.revision);
         this.details.set(id, result);
@@ -55,20 +55,53 @@ class CoverageData {
       while (queue.length) {
         const id = queue.shift();
         try {
-          await this.load(id);
+          await this.load(id, "low");
         } catch {} // A click or the next refresh retries failed downloads.
       }
     };
     await Promise.all([worker(), worker()]);
   }
 
+  // The download excludes Anki words only. Keep its IDs and pairs unchanged
+  // so forgetting a word can restore it even after a page reload.
+  applyLocal(base, local) {
+    if (!local.size || base.status !== "ready") return base;
+    const hidden = new Uint8Array(base.vocabulary.length);
+    for (let id = 0; id < base.vocabulary.length; id++) {
+      const [word, unrecognized] = base.vocabulary[id];
+      const key = comparisonKey(word);
+      if (local.has(key) || (!unrecognized && isCompositionallyKnown(key, local))) {
+        hidden[id] = 1;
+      }
+    }
+    if (!hidden.includes(1)) return base;
+
+    function adjust(entry) {
+      let { unfamiliar, unknown_words } = entry;
+      const pairs = entry.words;
+      for (let i = 0; i < pairs.length; i += 2) {
+        if (hidden[pairs[i]]) {
+          unfamiliar -= pairs[i + 1];
+          unknown_words--;
+        }
+      }
+      if (unfamiliar === entry.unfamiliar) return entry;
+      return {
+        ...entry, unfamiliar, unknown_words,
+        coverage: 100 * (entry.total - unfamiliar) / entry.total,
+      };
+    }
+    return { ...adjust(base), hidden, windows: base.windows.map(adjust) };
+  }
+
   words(data, entry, all) {
     const pairs = entry.words;
-    const limit = all ? pairs.length : Math.min(20, pairs.length);
     const words = [];
-    for (let index = 0; index < limit; index += 2) {
+    for (let index = 0; index < pairs.length; index += 2) {
+      if (data.hidden?.[pairs[index]]) continue;
       const [word, unrecognized] = data.vocabulary[pairs[index]];
       words.push({ word, count: pairs[index + 1], unrecognized: !!unrecognized });
+      if (!all && words.length === 10) break;
     }
     return words;
   }
@@ -171,6 +204,7 @@ function initializeCoverage() {
   const kind = grid.dataset.coverageKind;
   const buttons = [...grid.querySelectorAll("[data-coverage-id]")];
   const message = document.getElementById("coverage-message");
+  const localWarning = document.getElementById("coverage-local-warning");
   const results = document.getElementById("coverage-results");
   const chart = document.getElementById("coverage-chart");
   const position = document.getElementById("coverage-position");
@@ -189,6 +223,7 @@ function initializeCoverage() {
     error: "Vocabulary analysis failed. Try reloading the page.",
   };
   let selectedButton = null;
+  let baseDetail = null;
   let data = null;
   let requestNumber = 0;
   let selectionLine = null;
@@ -196,6 +231,7 @@ function initializeCoverage() {
   const coverageData = new CoverageData(kind);
   let preloading = null;
   let libraryRequest = 0;
+  let olderRevisions = 0;
   let analysisPoll = null;
   let showAll = false;
   let wholeItem = false;
@@ -389,6 +425,45 @@ function initializeCoverage() {
 
   const x = (offset) => 48 + ((chartWidth - 66) * offset) / data.total;
 
+  const words = document.getElementById("coverage-words");
+  let renderedPairs = null;
+  const chips = new Map();
+
+  function showWords(pairs, shownWords) {
+    // Local edits preserve the order of the other words. Reuse their buttons,
+    // especially when "Show all" displays thousands of words.
+    if (renderedPairs !== pairs || !chips.size || !shownWords.length) {
+      words.replaceChildren();
+      renderedPairs = pairs;
+      chips.clear();
+    } else {
+      const visible = new Set(shownWords.map(item => item.word));
+      for (const [word, chip] of chips) {
+        if (visible.has(word)) continue;
+        chip.remove();
+        chips.delete(word);
+      }
+    }
+    if (!shownWords.length) words.textContent = "All words known";
+    let next = words.firstChild;
+    for (const item of shownWords) {
+      const existing = chips.get(item.word);
+      if (existing) {
+        next = existing.nextSibling;
+        continue;
+      }
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "coverage-word";
+      chip.lang = selectedButton.dataset.language;
+      chip.textContent = `${item.word} × ${item.count}`;
+      chip.title = item.unrecognized ? "Look up · Unrecognized word" : "Look up";
+      chip.addEventListener("click", () => void openLookup(item.word));
+      words.insertBefore(chip, next);
+      chips.set(item.word, chip);
+    }
+  }
+
   function selectWindow(index) {
     index = Math.max(0, Math.min(data.windows.length - 1, index));
     position.value = index;
@@ -408,33 +483,20 @@ function initializeCoverage() {
     selectionLine.setAttribute("x1", coordinate);
     selectionLine.setAttribute("x2", coordinate);
     const wordEntry = wholeItem ? data : entry;
-    const words = document.getElementById("coverage-words");
-    words.replaceChildren();
     const shownWords = coverageData.words(data, wordEntry, showAll);
     const shownOccurrences = shownWords.reduce(
       (sum, item) => sum + item.count,
       0,
     );
     document.getElementById("coverage-words-shown").textContent =
-      `${number(shownWords.length)} / ${number(wordEntry.words.length / 2)}`;
+      `${number(shownWords.length)} / ${number(wordEntry.unknown_words)}`;
     document.getElementById("coverage-occurrences-shown").textContent =
       `${number(shownOccurrences)} / ${number(wordEntry.unfamiliar)}`;
-    showAllButton.hidden = wordEntry.words.length <= 20;
+    showAllButton.hidden = wordEntry.unknown_words <= 10;
     showAllButton.textContent = showAll ? "Show top 10" : "Show all";
     sectionWordsButton.setAttribute("aria-pressed", String(!wholeItem));
     wholeItemWordsButton.setAttribute("aria-pressed", String(wholeItem));
-    if (!wordEntry.words.length)
-      words.textContent = "All words known";
-    for (const item of shownWords) {
-      const chip = document.createElement("button");
-      chip.type = "button";
-      chip.className = "coverage-word";
-      chip.lang = selectedButton.dataset.language;
-      chip.textContent = `${item.word} × ${item.count}`;
-      chip.title = item.unrecognized ? "Look up · Unrecognized word" : "Look up";
-      chip.addEventListener("click", () => void openLookup(item.word));
-      words.appendChild(chip);
-    }
+    showWords(wordEntry.words, shownWords);
   }
 
   function render() {
@@ -516,49 +578,78 @@ function initializeCoverage() {
     try {
       const result = await fetchJson(`/api/coverage/${kind}`);
       if (request !== libraryRequest) return;
-      window.LocalVocabulary.setWords(result.local_words, result.local_revision);
+      const previousRevision = window.MOGAO_CONFIG.localKnownRevision;
+      localWarning.hidden = result.local_revision !== null;
+      if (result.local_revision === null) {
+        // Keep a valid snapshot through a failed read. A new tab can still
+        // display the Anki-only summaries it received with the page.
+        if (previousRevision !== null) throw new Error(localWarning.textContent);
+      } else if (!window.LocalVocabulary.setWords(result.local_words, result.local_revision)) {
+        if (!Number.isSafeInteger(result.local_revision) || result.local_revision < 0) {
+          throw new Error("Invalid local vocabulary revision.");
+        }
+        // A save can race a poll. If the revision stays lower, reload the
+        // page to pick up a deleted or restored vocabulary file.
+        if (++olderRevisions >= 3) window.location.reload();
+        else analysisPoll = setTimeout(() => void loadLibrary(), 500);
+        return;
+      }
+      olderRevisions = 0;
       showScores(result.items);
       coverageData.setRevisions(result.items);
-      warmDetails();
       const selectedId = selectedButton?.dataset.coverageId;
       if (dialog.open && (!data || data.revision !== result.items[selectedId]?.revision)) {
         void loadDetail(true);
+      } else if (dialog.open && result.local_revision !== previousRevision) {
+        renderDetail(Number(position.value));
       }
+      warmDetails();
       analysisPoll = setTimeout(() => void loadLibrary(), result.refreshing ? 500 : 5000);
     } catch (error) {
+      if (request !== libraryRequest) return;
+      olderRevisions = 0;
       for (const button of buttons) button.title = error.message;
       analysisPoll = setTimeout(() => void loadLibrary(), 5000);
     }
   }
 
+  function renderDetail(selected) {
+    const local = new Set(window.LocalVocabulary.list().map(comparisonKey));
+    data = coverageData.applyLocal(baseDetail, local);
+    updateButton(selectedButton, data);
+    grid.dispatchEvent(new Event("coverage:updated"));
+    render();
+    selectWindow(selected);
+  }
+
   async function loadDetail(preservePosition = false) {
     const currentRequest = ++requestNumber;
     const button = selectedButton;
-    const selected = preservePosition ? Number(position.value) : 0;
     if (preservePosition && data) {
       message.textContent = "";
     } else {
       results.hidden = true;
+      baseDetail = null;
       data = null;
       message.textContent = "Loading vocabulary coverage…";
     }
     try {
       const id = button.dataset.coverageId;
-      const score = coverageData.peek(id) || await coverageData.load(id);
+      const score = coverageData.peek(id) || await coverageData.load(id, "high");
       if (currentRequest !== requestNumber) return;
-      updateButton(button, score);
-      grid.dispatchEvent(new Event("coverage:updated"));
       if (score.status !== "ready") {
+        updateButton(button, score);
+        grid.dispatchEvent(new Event("coverage:updated"));
         results.hidden = true;
+        baseDetail = null;
         data = null;
         message.textContent = statuses[score.status] || statuses.error;
         return;
       }
-      data = score;
+      baseDetail = score;
       message.textContent = "";
       results.hidden = false;
-      render();
-      selectWindow(selected);
+      renderDetail(preservePosition ? Number(position.value) : 0);
     } catch (error) {
       if (currentRequest === requestNumber) message.textContent = error.message;
     }
@@ -587,7 +678,7 @@ function initializeCoverage() {
   }
 
   for (const button of buttons) {
-    const preload = () => void coverageData.load(button.dataset.coverageId).catch(() => {});
+    const preload = () => void coverageData.load(button.dataset.coverageId, "high").catch(() => {});
     button.addEventListener("pointerenter", preload);
     button.addEventListener("focus", preload);
     button.addEventListener("click", (event) => {
@@ -625,6 +716,11 @@ function initializeCoverage() {
     backdropClick = false;
     requestNumber++;
     dictionaryRequest++;
+    // Avoid laying out a previous item's entire word list on the next open.
+    results.hidden = true;
+    baseDetail = data = renderedPairs = null;
+    words.replaceChildren();
+    chips.clear();
     lookup.close();
   });
   document.getElementById("coverage-lookup-close")
@@ -634,6 +730,7 @@ function initializeCoverage() {
     lookupRenderer?.reset();
   });
   window.addEventListener("mogao:known-words-changed", () => {
+    if (dialog.open && baseDetail) renderDetail(Number(position.value));
     void loadLibrary();
   });
   showAllButton.addEventListener("click", () => {
@@ -674,14 +771,19 @@ function initializeCoverage() {
   });
 
   if (buttons.length) {
-    // Warm dictionary lookups independently of coverage downloads.
-    void loadDictionary().catch(() => {});
     coverageData.setRevisions(Object.fromEntries(buttons.map((button) => [
       button.dataset.coverageId,
       { revision: button.dataset.coverageRevision ?? button.closest("[data-sort-card]").dataset.coverageRevision },
     ])));
-    warmDetails();
-    void loadLibrary();
+    // Give an immediate click first use of the connection and JSON parser.
+    requestAnimationFrame(async () => {
+      if (dialog.open && !data) {
+        await coverageData.load(selectedButton.dataset.coverageId, "high").catch(() => {});
+      }
+      void loadDictionary().catch(() => {});
+      warmDetails();
+      void loadLibrary();
+    });
   }
 }
 

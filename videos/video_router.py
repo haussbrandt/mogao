@@ -30,10 +30,10 @@ from core.config import settings
 from core.coverage import (
     DETAIL_FILENAME,
     VOCABULARY_STATS_FILENAME,
+    library_result,
     refresh_coverage,
     remember_created_word,
     request_library_sync,
-    saved_library,
     vocabulary_changed,
 )
 from core.dependencies import postprocessor, templates
@@ -1690,7 +1690,12 @@ async def video_library_view(request: Request):
     """Lists all available videos."""
     videos = []
     preferences = load_video_settings()
-    coverage = saved_library("videos") if settings.anki.enabled else {}
+    coverage = (
+        await asyncio.to_thread(library_result, "videos")
+        if settings.anki.enabled
+        else None
+    )
+    scores = coverage["items"] if coverage else {}
 
     if os.path.exists(settings.paths.video_library):
         for item in os.listdir(settings.paths.video_library):
@@ -1736,13 +1741,11 @@ async def video_library_view(request: Request):
                         "tracks": tracks,
                         "character_count": max(distinct_counts, default=0),
                         "character_counts": character_counts,
-                        "scores": {
-                            key: coverage.get(key, {}) for key in tracks.values()
-                        },
-                        "coverage_simplified": coverage.get(
+                        "scores": {key: scores.get(key, {}) for key in tracks.values()},
+                        "coverage_simplified": scores.get(
                             tracks.get("simplified", ""), {}
                         ).get("coverage"),
-                        "coverage_traditional": coverage.get(
+                        "coverage_traditional": scores.get(
                             tracks.get("traditional", ""), {}
                         ).get("coverage"),
                         "tagged_cards_count": 0,
@@ -1783,6 +1786,7 @@ async def video_library_view(request: Request):
         {
             "request": request,
             "videos": videos,
+            "coverage": coverage,
             "anki_enabled": settings.anki.enabled,
             "video_enabled": settings.video.enabled,
             "video_base_path": VIDEO_BASE_PATH,

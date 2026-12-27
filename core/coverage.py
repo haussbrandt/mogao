@@ -51,6 +51,7 @@ from integrations import anki
 
 logger = logging.getLogger(__name__)
 DETAIL_FILENAME = "coverage-result.json.gz"
+COVERAGE_STATE_VERSION = 2
 _lock = threading.RLock()
 _state_path = None
 _state = None
@@ -91,16 +92,20 @@ def is_punct(word: str) -> bool:
     )
 
 
+def _compositional_base(word: str) -> str | None:
+    if len(word) >= 2 and word.endswith(("们", "們")):
+        return word[:-1]
+    if len(word) >= 2 and word.startswith("不") and word not in BU_IDIOMS:
+        return word[1:]
+    return None
+
+
 def compositionally_known(word: str, known: set[str]) -> bool:
     if word and all(c in NUMBERS for c in word):
         return True
-    if len(word) >= 2 and word.endswith(("们", "們")):
-        return word[:-1] in known
-    if len(word) >= 2 and word.startswith("第"):
-        return all(c in NUMBERS for c in word[1:])
-    if len(word) >= 2 and word.startswith("不") and word not in BU_IDIOMS:
-        return word[1:] in known
-    return False
+    if len(word) >= 2 and word.startswith("第") and all(c in NUMBERS for c in word[1:]):
+        return True
+    return _compositional_base(word) in known
 
 
 def _rank(entry):
@@ -275,24 +280,29 @@ def build_vocabulary_stats(
     }
 
 
-def known_word_keys(anki_words, local_words) -> set[str]:
-    return {comparison_key(w) for words in (anki_words, local_words) for w in words}
+def known_word_keys(*sources) -> set[str]:
+    return {comparison_key(w) for words in sources for w in words}
+
+
+def _unknown_counts(stats: dict, known: set[str]) -> dict[str, int]:
+    oov = set(stats["oov"])
+    return {
+        word: count
+        for word, count in stats["counts"].items()
+        if word not in known and (word in oov or not compositionally_known(word, known))
+    }
 
 
 def score_vocabulary_stats(vocabulary_stats: dict, known: set[str]) -> dict:
     """Score every section against the learner's set of comparison keys."""
+    return _score(vocabulary_stats, _unknown_counts(vocabulary_stats, known))
+
+
+def _score(vocabulary_stats: dict, unknown_counts: dict[str, int]) -> dict:
     display = vocabulary_stats.get("display", {})
     oov = set(vocabulary_stats["oov"])
     counts = vocabulary_stats["counts"]
-    unknown = sorted(
-        (
-            word
-            for word in counts
-            if word not in known
-            and (word in oov or not compositionally_known(word, known))
-        ),
-        key=lambda word: (-counts[word], word),
-    )
+    unknown = sorted(unknown_counts, key=lambda word: (-counts[word], word))
     ids = {word: index for index, word in enumerate(unknown)}
 
     def score(counts):
@@ -593,10 +603,10 @@ def _load():
         _state_path = path
         try:
             _state = json.loads(path.read_text(encoding="utf-8"))
-            if _state.get("version") != 1:
+            if _state.get("version") != COVERAGE_STATE_VERSION:
                 raise ValueError("Old coverage cache")
         except (OSError, ValueError, AttributeError):
-            _state = {"version": 1, "anki": None, "items": {}}
+            _state = {"version": COVERAGE_STATE_VERSION, "anki": None, "items": {}}
     return _state
 
 
@@ -682,48 +692,82 @@ def remember_created_word(word):
             remember_anki_words(set(words) | {word})
 
 
-def saved_library(kind):
+def _local_summary(entry, local):
+    """Apply local words to the Anki-only totals without reading any windows."""
+    summary = entry["summary"]
+    if not local or summary["status"] != "ready":
+        return summary
+    counts = entry["dependencies"]
+    forms = entry["forms"]
+    # A word can match both directly and through its base. Count it once.
+    candidates = local if len(local) <= len(counts) else local & counts.keys()
+    matched = {word for word in candidates if counts.get(word)}
+    for word in local & forms.keys():
+        matched.update(forms[word])
+    if not matched:
+        return summary
+    unfamiliar = summary["unfamiliar"] - sum(counts[word] for word in matched)
+    total = summary["total"]
+    return {
+        **summary,
+        "unfamiliar": unfamiliar,
+        "unknown_words": summary["unknown_words"] - len(matched),
+        "coverage": 100 * (total - unfamiliar) / total,
+    }
+
+
+def saved_library(kind, local_words):
+    local = known_word_keys(local_words)
     with _lock:
-        return {
-            key.split("/", 1)[1]: entry["summary"]
+        entries = {
+            key.split("/", 1)[1]: entry
             for key, entry in _load()["items"].items()
             if key.startswith(kind + "/")
         }
+    return {key: _local_summary(entry, local) for key, entry in entries.items()}
 
 
 def library_result(kind):
-    local = known_words.load_local_vocabulary()
+    try:
+        words, revision = known_words.load_coverage_vocabulary()
+    except (OSError, ValueError, RecursionError):
+        # A failed read is distinct from a deleted file (revision zero).
+        # Never pass this fallback to the vocabulary writer.
+        logger.warning("Cannot read known_words.json for coverage. Using Anki only.")
+        words, revision = {}, None
     return {
-        "items": saved_library(kind),
-        "local_words": local["words"],
-        "local_revision": local["revision"],
+        "items": saved_library(kind, words),
+        "local_words": words,
+        "local_revision": revision,
         "refreshing": _dirty.is_set() or _running,
     }
 
 
-def _dependencies(stats):
-
-    words = set(stats["counts"])
+def _dependencies(stats, unknown_counts):
+    # Every key can invalidate the saved detail on an Anki change. Only
+    # Anki-unfamiliar words have counts to subtract for local changes.
+    counts = dict.fromkeys(stats["counts"], 0)
+    counts.update(unknown_counts)
+    forms = {}
     oov = set(stats["oov"])
     for word in stats["counts"]:
-        if word in oov or len(word) < 2:
+        if word in oov:
             continue
-        if word.endswith(("们", "們")):
-            words.add(word[:-1])
-        elif word.startswith("不") and word not in BU_IDIOMS:
-            words.add(word[1:])
-    return sorted(words)
+        if base := _compositional_base(word):
+            counts.setdefault(base, 0)
+            if word in unknown_counts:
+                forms.setdefault(base, []).append(word)
+    return counts, forms
 
 
 def update_results() -> list[tuple[str, str]]:
     """Update affected scores and return items that need vocabulary analysis."""
 
-    local = known_words.load_local_vocabulary()
     with _lock:
         state = _load()
         if state["anki"] is None:
             return []
-        known = known_word_keys(state["anki"], local["words"])
+        known = known_word_keys(state["anki"])
         previous = dict(state["items"])
     entries = {}
     missing_analysis = []
@@ -744,11 +788,14 @@ def update_results() -> list[tuple[str, str]]:
             stats, status = ensure_vocabulary_stats(kind, item_id, build=False)
             if status == "analysing":
                 missing_analysis.append((kind, item_id))
-            dependencies = _dependencies(stats) if stats else []
+            if stats:
+                unknown = _unknown_counts(stats, known)
+                dependencies, forms = _dependencies(stats, unknown)
+                detail = _score(stats, unknown)
+            else:
+                dependencies, forms = {}, {}
+                detail = {"status": status}
             relevant = known.intersection(dependencies)
-            detail = (
-                score_vocabulary_stats(stats, relevant) if stats else {"status": status}
-            )
             revision = str(uuid4())
             detail["revision"] = revision
             summary = {
@@ -759,6 +806,7 @@ def update_results() -> list[tuple[str, str]]:
             entry = {
                 "summary": summary,
                 "dependencies": dependencies,
+                "forms": forms,
                 "known": sorted(relevant),
                 # Pending analysis must be revisited when its worker finishes.
                 "signature": signature if stats else None,

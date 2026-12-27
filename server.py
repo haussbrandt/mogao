@@ -46,11 +46,11 @@ from core.characters import CHINESE_RE, normalize_radicals
 from core.compression import conditional_dict_response, precompressed_response
 from core.config import settings
 from core.coverage import (
+    library_result,
     manage_coverage_jobs,
     refresh_coverage,
     remember_created_word,
     request_library_sync,
-    saved_library,
 )
 from core.coverage import (
     router as coverage_router,
@@ -416,9 +416,13 @@ async def library_view(request: Request):
         for item in books:
             item["tagged_cards_count"] = card_counts.get(item["id"], 0)
 
-    coverage = saved_library("books") if settings.anki.enabled else {}
+    coverage = (
+        await asyncio.to_thread(library_result, "books")
+        if settings.anki.enabled
+        else None
+    )
     for item in books:
-        score = coverage.get(item["id"], {})
+        score = coverage["items"].get(item["id"], {}) if coverage else {}
         item["coverage"] = score.get("coverage")
         item["coverage_revision"] = score.get("revision", "")
 
@@ -433,6 +437,7 @@ async def library_view(request: Request):
         {
             "request": request,
             "books": books,
+            "coverage": coverage,
             "current_sort": current_sort,
             "video_enabled": settings.video.enabled,
             "anki_enabled": settings.anki.enabled,

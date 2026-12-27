@@ -14,6 +14,7 @@
     <button type="button" id="custom-dictionary-tab" class="coverage-scope-button" role="tab" aria-selected="false" aria-controls="custom-dictionary-panel" tabindex="-1">Custom dictionary</button>
   </div>
   <div id="coverage-panel" role="tabpanel" aria-labelledby="coverage-tab">
+    <p id="coverage-local-warning" role="status"{% if coverage.local_revision is not none %} hidden{% endif %}>Cannot read known_words.json. Coverage may be incomplete.</p>
     <p id="coverage-message" role="status" aria-live="polite"></p>
     <div id="coverage-results" hidden>
       <p id="coverage-summary"></p>
@@ -42,7 +43,14 @@
 {% include "dictionary_dialog.html" %}
 <link rel="stylesheet" href="{{ url_for('static', path='known_words.css') }}?v=4" />
 {% include "radicals.html" %}
+<script>
+  window.MOGAO_CONFIG = {
+    localKnownWords: Object.fromEntries({{ coverage.local_words | list | tojson }}.map(word => [word, null])),
+    localKnownRevision: {{ coverage.local_revision | tojson }}
+  };
+</script>
+<script src="{{ url_for('static', path='word_knowledge.js') }}?v=1" defer></script>
 <script src="{{ url_for('static', path='known_words.js') }}?v=15" defer></script>
 <script src="{{ url_for('static', path='dictionary.js') }}?v=52" data-dictionary-url="{{ dictionary_url() }}" defer></script>
 <script src="{{ url_for('static', path='vocabulary_search.js') }}?v=3" defer></script>
-<script src="{{ url_for('static', path='coverage.js') }}?v=34" defer></script>
+<script src="{{ url_for('static', path='coverage.js') }}?v=36" defer></script>

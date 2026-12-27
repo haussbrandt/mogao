@@ -5,8 +5,6 @@ const NO_FREQ_UNKNOWN = 8000;
 // Math.log can differ by one floating-point bit between JS engines and Python.
 // Treat numerically equal path costs as ties before comparing segment counts.
 const RANK_EPSILON = 1e-10;
-const NUMBERS = new Set("零一二三四五六七八九十百千万亿两萬億兩〇");
-const BU_IDIOMS = new Set(["不得了", "不要紧", "不要緊", "不得不", "不由得"]);
 const ANNOTATION_CHUNK_BUDGET_MS = 8;
 let _known = null;
 
@@ -16,54 +14,6 @@ const NUMBER_RE = /^[0-9０-９]+$/u;
 
 function isPunct(s) {
   return s.length > 0 && (PUNCT_RE.test(s) || NUMBER_RE.test(s));
-}
-
-function isAllNumbers(word) {
-  if (word.length === 0) return false;
-  for (const ch of word) {
-    if (!NUMBERS.has(ch)) return false;
-  }
-  return true;
-}
-
-function isCompositionallyKnown(word, known) {
-  // Pure Chinese numbers: 一百, 三十四, 两千, 零...
-  if (isAllNumbers(word)) {
-    return true;
-  }
-
-  // 们 pluralization: 他→他们, 我→我们, etc.
-  if (word.length >= 2 && /[们們]$/u.test(word)) {
-    return known.has(word.slice(0, -1));
-  }
-
-  // 第X ordinals: 第一, 第二, 第三...
-  if (word.length >= 2 && word.startsWith("第")) {
-    return isAllNumbers(word.slice(1));
-  }
-
-  // 不 + known word negation (skip known idioms)
-  if (word.length >= 2 && word.startsWith("不") && !BU_IDIOMS.has(word)) {
-    return known.has(word.slice(1));
-  }
-
-  return false;
-}
-
-function compositionalMetadata(word) {
-  if (isAllNumbers(word)) {
-    return { alwaysKnown: true, compBase: null };
-  }
-  if (word.length >= 2 && /[们們]$/u.test(word)) {
-    return { alwaysKnown: false, compBase: word.slice(0, -1) };
-  }
-  if (word.length >= 2 && word.startsWith("第")) {
-    return { alwaysKnown: isAllNumbers(word.slice(1)), compBase: null };
-  }
-  if (word.length >= 2 && word.startsWith("不") && !BU_IDIOMS.has(word)) {
-    return { alwaysKnown: false, compBase: word.slice(1) };
-  }
-  return { alwaysKnown: false, compBase: null };
 }
 
 function buildKnownSet() {

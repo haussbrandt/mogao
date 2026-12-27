@@ -77,14 +77,20 @@ REQUEST_HEADER = "X-Mogao-Request"
 
 
 class PlaybackGZipMiddleware(GZipMiddleware):
-    """Leave video fragments outside gzip's response-header buffering."""
+    """Skip gzip for video fragments and already-compressed fonts."""
 
     _video_fragment = re.compile(r"/video/stream/playback/[^/]+/[^/]+/video/[0-9]+")
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] == "http" and self._video_fragment.fullmatch(
-            get_route_path(scope)
+        path = get_route_path(scope) if scope["type"] == "http" else ""
+        if path.endswith(".woff2") and path.startswith(
+            ("/static/fonts/", "/video/static/fonts/")
         ):
+            # Library pages request many font subsets at once. Recompressing
+            # them blocks the event loop while coverage requests are waiting.
+            await self.app(scope, receive, send)
+            return
+        if self._video_fragment.fullmatch(path):
             # Even Content-Encoding: identity leaves headers buffered by gzip.
             # A disconnect before the first chunk then makes BaseHTTPMiddleware
             # report "No response returned." Authentication still wraps us.

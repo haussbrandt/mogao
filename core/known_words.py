@@ -12,7 +12,6 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
-from core import coverage
 from core.characters import normalize_radicals, normalize_word_keys
 from core.config import settings
 
@@ -95,8 +94,8 @@ def load_known_word_definitions(state: dict | None = None) -> dict:
     return {**fallback, **saved}
 
 
-def load_local_vocabulary() -> dict:
-    """Read known words, their optional saved entries, and their revision."""
+def _read_local_vocabulary() -> tuple[dict, int]:
+    """Read one snapshot, leaving definition validation to callers that need it."""
     with _lock:
         path = settings.paths.library / "known_words.json"
         try:
@@ -114,13 +113,25 @@ def load_local_vocabulary() -> dict:
             or revision < 0
         ):
             raise ValueError("Invalid local vocabulary file")
-        words = {
-            word: WordDefinition.model_validate(raw).model_dump(exclude_none=True)
-            if raw is not None
-            else None
-            for word, raw in sorted(normalize_word_keys(words).items())
-        }
-        return {"words": words, "revision": revision}
+        return words, revision
+
+
+def load_coverage_vocabulary() -> tuple[dict[str, None], int]:
+    """Coverage only needs the spellings, even if a saved definition is invalid."""
+    words, revision = _read_local_vocabulary()
+    return dict.fromkeys(normalize_radicals(word) for word in words), revision
+
+
+def load_local_vocabulary() -> dict:
+    """Read known words, their optional saved entries, and their revision."""
+    words, revision = _read_local_vocabulary()
+    words = {
+        word: WordDefinition.model_validate(raw).model_dump(exclude_none=True)
+        if raw is not None
+        else None
+        for word, raw in sorted(normalize_word_keys(words).items())
+    }
+    return {"words": words, "revision": revision}
 
 
 def load_local_known_words() -> set[str]:
@@ -168,7 +179,6 @@ def set_local_known(
         state["words"] = dict(sorted(words.items()))
         state["revision"] += 1
         write_local_vocabulary(state)
-        coverage.vocabulary_changed()
         return state
 
 
