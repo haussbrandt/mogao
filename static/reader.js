@@ -35,23 +35,19 @@ const dictionaryPopupRenderer = createDictionaryPopupRenderer(popBody, {
 
 function closePopup() {
   dictionaryPopupRenderer.reset();
-  resetUI({ keepSpacer: false });
+  popup.classList.remove("visible");
+  contentContainer.classList.remove("has-popup");
+  clearHighlights();
 }
 
-function resetUI({ keepSpacer } = { keepSpacer: false }) {
-  if (!keepSpacer) {
-    popup.classList.remove("visible");
-    contentContainer.classList.remove("has-popup");
-  }
-  currentHighlightSpans.forEach((span) => {
+function clearHighlights() {
+  for (const span of currentHighlightSpans) {
     const parent = span.parentNode;
-    if (parent) {
-      while (span.firstChild) parent.insertBefore(span.firstChild, span);
-      parent.removeChild(span);
-    }
-  });
+    if (!parent) continue;
+    span.replaceWith(...span.childNodes);
+    parent.normalize();
+  }
   currentHighlightSpans = [];
-  if (!keepSpacer) bookContent.normalize();
 }
 
 function adjustScroll() {
@@ -81,6 +77,8 @@ bookContent.addEventListener("click", async function (e) {
   if (!localDict) {
     return;
   }
+  // Rejoin text split by the previous highlight before resolving the new caret.
+  clearHighlights();
   const lookup = lookupAtPoint(bookContent, e.clientX, e.clientY);
   if (!lookup) {
     closePopup();
@@ -90,7 +88,6 @@ bookContent.addEventListener("click", async function (e) {
   const { startNode, startOffset, results } = lookup;
   const language = startNode.parentElement.closest("[lang]").lang;
   currentSentence = getSentence(startNode, startOffset, results[0]?.sourceLength);
-  resetUI({ keepSpacer: true });
   contentContainer.classList.add("has-popup");
   dictionaryPopupRenderer.start("Searching...");
   popup.classList.add("visible");

@@ -262,9 +262,11 @@ a.toc-link.active {
 
 /* Paint underlines 1px short to separate adjacent words without adding layout width. */
 [data-seg-mode="i1"] .seg-i1,
+[data-seg-mode="i1"] .seg-i1 .lookup-highlight,
 [data-seg-mode="all"] .seg-known,
 [data-seg-mode="all"] .seg-i1,
-[data-seg-mode="all"] .seg-unknown {
+[data-seg-mode="all"] .seg-unknown,
+[data-seg-mode="all"] :is(.seg-known, .seg-i1, .seg-unknown) .lookup-highlight {
   background-image: linear-gradient(
     var(--seg-underline-color),
     var(--seg-underline-color)
