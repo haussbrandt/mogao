@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Log in - Mogao</title>
+    <link rel="icon" href="/static/android-chrome-192x192.png" />
+    <link rel="stylesheet" href="/static/login.css" />
+  </head>
+  <body class="login-page">
+    <main class="card login-card">
+      <form method="post" action="/login" aria-label="Log in to Mogao">
+        <!-- Omit name so this password manager hint stays out of FormData. -->
+        <input type="text" id="username" autocomplete="username" value="Mogao" hidden />
+        <label for="password">Password</label>
+        <div class="field">
+          <input class="form-control" type="password" id="password" name="password" autocomplete="current-password"
+            autocapitalize="none" spellcheck="false" required />
+          <button type="button" id="toggle" aria-controls="password">Show</button>
+        </div>
+        <div id="error" role="alert"></div>
+        <button class="btn" type="submit">Log in</button>
+      </form>
+    </main>
+    <script>
+      const form = document.querySelector("form");
+      const password = document.getElementById("password");
+      const toggle = document.getElementById("toggle");
+      const error = document.getElementById("error");
+      const submit = form.querySelector('button[type="submit"]');
+
+      toggle.addEventListener("click", () => {
+        const show = password.type === "password";
+        password.type = show ? "text" : "password";
+        toggle.textContent = show ? "Hide" : "Show";
+      });
+
+      if ({{ secure_cookies | tojson }} && !window.isSecureContext) {
+        error.textContent = "Open Mogao over HTTPS. This server requires secure cookies.";
+        submit.disabled = true;
+      }
+
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        if (submit.disabled) return;
+        submit.disabled = true;
+        error.textContent = "";
+        try {
+          const response = await fetch(form.action, {
+            method: "POST",
+            headers: { "X-Mogao-Request": "1" },
+            body: new FormData(form),
+          });
+          if (response.status === 401) {
+            error.textContent = "Incorrect password. Try again.";
+            password.select();
+          } else if (response.ok) {
+            location.replace({{ destination | tojson }} + location.hash);
+            return;
+          } else {
+            error.textContent = "Could not log in. Try again.";
+          }
+        } catch {
+          error.textContent = "Could not reach Mogao. Check your connection.";
+        }
+        submit.disabled = false;
+      });
+    </script>
+  </body>
+</html>

@@ -22,6 +22,7 @@ class SettingsModel(BaseModel):
 
 
 class ServerSettings(SettingsModel):
+    authentication: StrictBool = True
     secure_cookies: StrictBool = True
 
 

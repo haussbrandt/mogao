@@ -1,14 +1,13 @@
-import base64
-import hashlib
 import hmac
-import logging
 import os
 import re
 import secrets
 import time
+from urllib.parse import quote, urlencode
 
 import bcrypt
 from fastapi import Request, Response
+from fastapi.responses import RedirectResponse
 from starlette._utils import get_route_path
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.gzip import GZipMiddleware
@@ -16,62 +15,82 @@ from starlette.types import Receive, Scope, Send
 
 from core.config import settings
 
-logger = logging.getLogger(__name__)
-
-for name in ("MOGAO_ADMIN_USERNAME", "MOGAO_ADMIN_HASH", "MOGAO_SESSION_SECRET"):
-    if not os.environ.get(name, "").strip():
-        raise RuntimeError(f"{name} must be set in .env. Run ./quickstart.sh.")
-
 COOKIE_NAME = "session"
-SESSION_SECRET = os.environ[
-    "MOGAO_SESSION_SECRET"
-]  # generate with: secrets.token_hex(32)
-if len(SESSION_SECRET.strip()) < 32:
-    raise RuntimeError("MOGAO_SESSION_SECRET must contain at least 32 characters.")
 SESSION_MAX_AGE = 60 * 60 * 24 * 30  # 30 days
+ADMIN_HASH = os.environ.get("MOGAO_ADMIN_HASH", "").strip().encode()
+SESSION_SECRET = os.environ.get("MOGAO_SESSION_SECRET", "")
+if settings.server.authentication:
+    for name in ("MOGAO_ADMIN_HASH", "MOGAO_SESSION_SECRET"):
+        if not os.environ.get(name, "").strip():
+            raise RuntimeError(f"{name} must be set in .env. Run ./quickstart.sh.")
+    # Check the full bcrypt encoding, including the salt and checksum padding bits.
+    # checkpw alone treats a truncated checksum like an incorrect password.
+    if not re.fullmatch(
+        rb"\$2[abxy]\$(?:0[4-9]|[12][0-9]|3[01])\$"
+        rb"[./A-Za-z0-9]{21}[.Oeu][./A-Za-z0-9]{30}[.CGKOSWaeimquy26]",
+        ADMIN_HASH,
+    ):
+        raise RuntimeError(
+            "Invalid bcrypt hash in MOGAO_ADMIN_HASH. Clear its value in .env "
+            "and run ./quickstart.sh to set a new password."
+        )
+    if len(SESSION_SECRET.strip()) < 32:
+        raise RuntimeError("MOGAO_SESSION_SECRET must contain at least 32 characters.")
+
+# Changing the password hash invalidates every session on the next startup.
+SESSION_KEY = hmac.digest(SESSION_SECRET.encode(), ADMIN_HASH, "sha256")
 
 
-def _sign(value: str) -> str:
-    sig = hmac.new(SESSION_SECRET.encode(), value.encode(), hashlib.sha256).hexdigest()
-    return f"{value}.{sig}"
+def password_matches(password: str) -> bool:
+    encoded = password.encode()
+    return 0 < len(encoded) <= 72 and bcrypt.checkpw(encoded, ADMIN_HASH)
 
 
-def _verify(signed: str) -> str | None:
-    """Returns the payload if valid, None otherwise."""
-    try:
-        value, sig = signed.rsplit(".", 1)
-        expected = hmac.new(
-            SESSION_SECRET.encode(), value.encode(), hashlib.sha256
-        ).hexdigest()
-        if not secrets.compare_digest(sig, expected):
-            return None
-        return value
-    except Exception:
-        return None
+def _signature(payload: str) -> str:
+    return hmac.digest(SESSION_KEY, payload.encode(), "sha256").hex()
 
 
 def _cookie_mode() -> str:
     return "1" if settings.server.secure_cookies else "0"
 
 
-def _make_token() -> str:
+def set_session_cookie(response: Response) -> None:
     expires_at = int(time.time()) + SESSION_MAX_AGE
-    return _sign(f"{secrets.token_hex(32)}.{_cookie_mode()}.{expires_at}")
+    payload = f"{secrets.token_hex(32)}.{_cookie_mode()}.{expires_at}"
+    response.set_cookie(
+        key=COOKIE_NAME,
+        value=f"{payload}.{_signature(payload)}",
+        max_age=SESSION_MAX_AGE,
+        httponly=True,
+        secure=settings.server.secure_cookies,
+        samesite="lax",
+    )
 
 
-def _token_valid(signed: str) -> bool:
-    payload = _verify(signed)
-    if not payload:
-        return False
+def session_seconds_left(request: Request) -> int:
+    cookie = request.cookies.get(COOKIE_NAME)
+    if not cookie:
+        return 0
     try:
+        payload, signature = cookie.rsplit(".", 1)
+        if not secrets.compare_digest(_signature(payload), signature):
+            return 0
         _, mode, expiration = payload.split(".")
-        expires_at = int(expiration)
-    except ValueError:
-        return False
-    return mode == _cookie_mode() and time.time() < expires_at
+        if mode != _cookie_mode():
+            return 0
+        return int(expiration) - int(time.time())
+    except (ValueError, TypeError):
+        return 0
 
 
-PUBLIC_PATHS = {"/static/site.webmanifest"}
+PUBLIC_PATHS = {
+    "/login",
+    "/static/android-chrome-192x192.png",
+    "/static/login.css",
+    "/static/page.css",
+    "/static/site.webmanifest",
+    "/static/variables.css",
+}
 WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 REQUEST_HEADER = "X-Mogao-Request"
 
@@ -107,44 +126,25 @@ class AuthMiddleware(BaseHTTPMiddleware):
         ):
             return Response(content="Request header required", status_code=403)
 
-        if request.url.path in PUBLIC_PATHS:
+        path = get_route_path(request.scope)
+        if not settings.server.authentication or path in PUBLIC_PATHS:
             return await call_next(request)
 
-        # 1. Valid session cookie → just proceed
-        cookie = request.cookies.get(COOKIE_NAME)
-        if cookie and _token_valid(cookie):
-            return await call_next(request)
+        remaining = session_seconds_left(request)
+        if remaining <= 0:
+            if request.method == "GET" and (
+                path == "/" or "text/html" in request.headers.get("accept", "")
+            ):
+                target = quote(path)
+                if request.url.query:
+                    target += "?" + request.url.query
+                login = "/login"
+                if target != "/":
+                    login += "?" + urlencode({"next": target})
+                return RedirectResponse(login, status_code=303)
+            return Response("Authentication required", status_code=401)
 
-        # 2. Basic Auth credentials supplied → validate and mint cookie
-        auth_header = request.headers.get("Authorization")
-        if auth_header and auth_header.startswith("Basic "):
-            try:
-                credentials = base64.b64decode(auth_header[6:]).decode()
-                username, password = credentials.split(":", 1)
-                username_ok = secrets.compare_digest(
-                    username, os.environ["MOGAO_ADMIN_USERNAME"]
-                )
-                password_ok = bcrypt.checkpw(
-                    password.encode(),
-                    os.environ["MOGAO_ADMIN_HASH"].encode(),
-                )
-                if username_ok and password_ok:
-                    response = await call_next(request)
-                    response.set_cookie(
-                        key=COOKIE_NAME,
-                        value=_make_token(),
-                        max_age=SESSION_MAX_AGE,
-                        httponly=True,
-                        secure=settings.server.secure_cookies,
-                        samesite="strict",
-                    )
-                    return response
-            except Exception:
-                logger.exception("Error while validating Basic Auth credentials")
-
-        # 3. Nothing valid → challenge
-        return Response(
-            content="Authentication required",
-            status_code=401,
-            headers={"WWW-Authenticate": 'Basic realm="Secure Area"'},
-        )
+        response = await call_next(request)
+        if remaining <= SESSION_MAX_AGE // 2:
+            set_session_cookie(response)
+        return response

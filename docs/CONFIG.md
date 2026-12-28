@@ -144,4 +144,5 @@ from those used for text postprocessing.
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `server.secure_cookies` | Boolean | Keep this true (default) for HTTPS. For direct HTTP access on a trusted local network, you can set it to false, so that the browser can reuse the session instead of sending credentials for every request. Default: true |
+| `server.authentication` | Boolean | Enables password authentication. If disabled, anyone who can reach Mogao has full access. Default: `true`. |
+| `server.secure_cookies` | Boolean | Keep this set to `true` for HTTPS and localhost. Logging in over direct HTTP from another device requires `false`. Only use this on a trusted network. Changing this setting invalidates existing sessions. Default: `true`. |

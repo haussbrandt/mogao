@@ -29,16 +29,9 @@ def copy_example(destination: Path) -> None:
     print(f"Created {destination.name} from {example.name}")
 
 
-def prompt_for_ai_features() -> bool:
+def prompt_yes_no(question: str) -> bool:
     while True:
-        answer = (
-            input(
-                "Enable AI features (dictionary generation, text and audio "
-                "postprocessing)? [Y/n] "
-            )
-            .strip()
-            .lower()
-        )
+        answer = input(f"{question} [Y/n] ").strip().lower()
         if answer in {"", "y", "yes"}:
             return True
         if answer in {"n", "no"}:
@@ -51,7 +44,12 @@ def create_config() -> None:
         print(f"Keeping existing {CONFIG_PATH.name}")
         return
 
-    enable_ai = prompt_for_ai_features()
+    enable_ai = prompt_yes_no(
+        "Enable AI features (dictionary generation, text and audio postprocessing)?"
+    )
+    print("Without authentication, anyone who can reach Mogao has full access.")
+    enable_auth = prompt_yes_no("Enable authentication?")
+
     example = CONFIG_PATH.with_name("config.example.toml")
     content = example.read_text()
     if not enable_ai:
@@ -62,14 +60,16 @@ def create_config() -> None:
             content = content.replace(
                 enabled_setting, f"[{section}]\nenabled = false", 1
             )
+    if not enable_auth:
+        if content.count("authentication = true") != 1:
+            raise RuntimeError("Could not find authentication in config.example.toml")
+        content = content.replace("authentication = true", "authentication = false", 1)
 
     CONFIG_PATH.write_text(content)
     print(f"Created {CONFIG_PATH.name} from {example.name}")
 
 
-def ai_features_enabled() -> bool:
-    with CONFIG_PATH.open("rb") as config_file:
-        config = tomllib.load(config_file)
+def ai_features_enabled(config: dict) -> bool:
     return (
         any(
             config["postprocessing"][feature]["enabled"]
@@ -141,7 +141,7 @@ def fill_local_secrets() -> None:
     print("Filled local secrets in .env")
 
 
-def print_next_steps() -> None:
+def print_next_steps(config: dict) -> None:
     actions = []
     if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
         actions.append(
@@ -149,7 +149,7 @@ def print_next_steps() -> None:
             "disable video and audio post-processing in config.toml."
         )
 
-    if ai_features_enabled():
+    if ai_features_enabled(config):
         actions.append(
             "Add the API keys needed by enabled features to .env, or disable "
             "those features in config.toml."
@@ -196,8 +196,11 @@ def print_next_steps() -> None:
 def main() -> None:
     copy_example(ENV_PATH)
     create_config()
-    fill_local_secrets()
-    print_next_steps()
+    with CONFIG_PATH.open("rb") as config_file:
+        config = tomllib.load(config_file)
+    if config.get("server", {}).get("authentication", True):
+        fill_local_secrets()
+    print_next_steps(config)
 
 
 if __name__ == "__main__":

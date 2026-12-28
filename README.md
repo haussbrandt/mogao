@@ -67,7 +67,7 @@ The recommended setup also uses:
 
 ### Config files
 
-Mogao reads the configuration options from two files that need to be present in its root directory: `.env` for secrets and `config.toml` for other settings. Copy the provided examples to get started:
+Mogao reads the configuration options from two files that need to be present in its root directory: `.env` for secrets and `config.toml` for other settings. If you skipped quickstart, copy the provided examples:
 
 ```shell
 cp .env.example .env
@@ -75,6 +75,8 @@ cp config.example.toml config.toml
 ```
 
 #### Generating secrets and API keys
+
+Skip the next two commands if you used quickstart or disabled authentication.
 
 Run the following command to generate the `MOGAO_SESSION_SECRET` value:
 ```shell
@@ -87,8 +89,6 @@ uv run python -c 'import bcrypt, getpass; p = getpass.getpass("Admin password: "
 ```
 
 Place the outputs in `.env`.
-
-You can also change the username at this point.
 
 Put the API keys to the AI services in the same file. LLM text post-processing
 uses `POSTPROCESSING_API_KEY`, while book and video dictionary generation use
@@ -154,12 +154,13 @@ can connect. Keep that computer running whenever you want to use Mogao. Use
   Tailscale on both devices.
 - **Directly on a local network:** Run `uv run server.py --host 0.0.0.0`.
   Other devices can then open `http://<host-ip>:8123`. On a trusted network,
-  set `secure_cookies = false` under `[server]` in `config.toml` to avoid verifying the password for every file the browser requests.
+  set `secure_cookies = false` under `[server]` in `config.toml` to log in over HTTP.
   HTTP exposes both credentials and session cookies to anyone who can
   intercept the traffic. Keep the default `true` when using HTTPS.
 - **On a remote server:** Put Mogao behind an HTTPS reverse proxy such as
   Caddy, forwarding requests to `127.0.0.1:8123`. Configure the server's
   firewall so port `8123` is not publicly accessible.
+  For public deployments, rate-limit `POST /login` at the proxy.
 
 If you enable Anki features, the computer running Mogao must be able to reach
 the AnkiConnect URL set in `config.toml`.

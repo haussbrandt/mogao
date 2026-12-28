@@ -5,7 +5,7 @@ import shutil
 import subprocess
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from dotenv import load_dotenv
@@ -15,7 +15,7 @@ from core.logging_config import configure_logging
 load_dotenv()
 configure_logging()
 
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import (
     FileResponse,
     HTMLResponse,
@@ -58,7 +58,13 @@ from core.coverage import (
 from core.dependencies import postprocessor, templates
 from core.known_words import load_local_vocabulary
 from core.known_words import router as known_words_router
-from core.middleware import AuthMiddleware, PlaybackGZipMiddleware
+from core.middleware import (
+    AuthMiddleware,
+    PlaybackGZipMiddleware,
+    password_matches,
+    session_seconds_left,
+    set_session_cookie,
+)
 from core.paths import (
     TrackId,
     get_book_dict_path,
@@ -167,7 +173,11 @@ def validate_runtime_requirements() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     validate_runtime_requirements()
-    if not settings.server.secure_cookies:
+    if not settings.server.authentication:
+        logger.warning(
+            "Authentication is disabled. Anyone who can reach Mogao has full access."
+        )
+    elif not settings.server.secure_cookies:
         logger.warning(
             "server.secure_cookies is false. Browsers can send session cookies "
             "over unencrypted HTTP. Use this only on a trusted local network."
@@ -212,6 +222,37 @@ def dictionary_url() -> str:
 
 
 templates.env.globals["dictionary_url"] = dictionary_url
+
+
+@app.get("/login", response_class=HTMLResponse)
+async def login_page(request: Request):
+    destination = request.query_params.get("next", "/")
+    if (
+        not destination.startswith("/")
+        or destination.startswith("//")
+        or "\\" in destination
+        or not destination.isprintable()
+    ):
+        destination = "/"
+    if not settings.server.authentication or session_seconds_left(request) > 0:
+        return RedirectResponse(destination, status_code=303)
+    return templates.TemplateResponse(
+        request,
+        "login.html",
+        {"secure_cookies": settings.server.secure_cookies, "destination": destination},
+        headers={"Cache-Control": "no-store", "X-Frame-Options": "DENY"},
+    )
+
+
+@app.post("/login")
+def login(password: Annotated[str, Form()] = ""):
+    if not settings.server.authentication:
+        raise HTTPException(status_code=404)
+    if not password_matches(password):
+        raise HTTPException(status_code=401, detail="Incorrect password")
+    response = Response(status_code=204)
+    set_session_cookie(response)
+    return response
 
 
 @app.get("/api/dictionary")

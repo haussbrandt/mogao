@@ -1,16 +1,6 @@
 @import url("variables.css");
+@import url("page.css");
 
-* {
-  box-sizing: border-box;
-}
-body {
-  font-family:
-    -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial,
-    sans-serif;
-  background: var(--bg-page);
-  margin: 0;
-  padding: clamp(16px, 4vw, 40px);
-}
 .container {
   max-width: 800px;
   margin: 0 auto;
@@ -25,16 +15,10 @@ body {
 }
 
 .header-row h1 {
-  border-bottom: none;
-  padding-bottom: 0;
+  color: var(--text-body);
   margin: 0;
 }
 
-h1 {
-  color: var(--text-body);
-  border-bottom: 2px solid var(--border);
-  padding-bottom: 10px;
-}
 .book-grid,
 .video-grid {
   display: grid;
@@ -48,10 +32,7 @@ h1 {
 }
 .book-card,
 .video-card {
-  background: var(--bg-base);
   padding: 3px;
-  border-radius: 1px;
-  box-shadow: 0 2px 5px var(--shadow);
   transition: transform 0.2s;
   display: flex;
   flex-direction: column;
@@ -100,25 +81,8 @@ h1 {
   margin-top: auto;
 }
 
-.btn {
-  white-space: nowrap;
-  display: inline-block;
-  background: var(--accent-interactive);
-  color: var(--bg-base);
-  text-decoration: none;
-  padding: 8px 15px;
-  border-radius: 4px;
-  font-size: 0.9em;
-  margin-top: auto;
-  align-self: flex-start;
-}
-
 [data-video-base-path] .btn {
   min-width: 115px;
-}
-
-.btn:hover {
-  background: var(--accent-interactive-hover);
 }
 
 .hidden-input {
@@ -355,13 +319,9 @@ select {
   overflow: hidden;
   text-overflow: ellipsis;
   
-  background-color: var(--bg-base);
-  border: 1px solid var(--border);
-  border-radius: 4px;
   padding: 0.5rem 0.5rem 0.5rem 0.5rem;
   font-size: 0.9rem;
   line-height: 1.5;
-  color: var(--text-body);
   cursor: pointer;
   
   background-image: url("data:image/svg+xml;charset=US-ASCII,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20width%3D%27292.4%27%20height%3D%27292.4%27%3E%3Cpath%20fill%3D%27%23333%27%20d%3D%27M287%2069.4a17.6%2017.6%200%200%200-13-5.4H18.4c-5%200-9.3%201.8-12.9%205.4A17.6%2017.6%200%200%200%200%2082.2c0%205%201.8%209.3%205.4%2012.9l128%20127.9c3.6%203.6%207.8%205.4%2012.8%205.4s9.2-1.8%2012.8-5.4L287%2095c3.5-3.5%205.4-7.8%205.4-12.8%200-5-1.9-9.2-5.5-12.8z%27%2F%3E%3C%2Fsvg%3E");
@@ -371,12 +331,6 @@ select {
 
   vertical-align: middle;
   height: auto;
-}
-
-select:focus {
-  border-color: var(--accent-focus);
-  outline: none;
-  box-shadow: 0 0 0 3px var(--accent-focus-ring);
 }
 
 .controls-wrapper {

@@ -54,5 +54,7 @@ llm = "gemini-3.5-flash-lite"
 requests_per_minute = 14
 
 [server]
+# When false, anyone who can reach Mogao has full access.
+authentication = true
 # Set to false only for direct HTTP access on a trusted local network.
 secure_cookies = true

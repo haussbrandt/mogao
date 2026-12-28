@@ -1,0 +1,62 @@
+@import url("variables.css");
+@import url("page.css");
+
+.login-page {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  color: var(--text-body);
+}
+
+.login-card {
+  width: min(100%, 23rem);
+  padding: clamp(20px, 6vw, 32px);
+}
+
+.login-card label {
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.login-card .field {
+  position: relative;
+  margin-top: 6px;
+}
+
+.login-card input {
+  width: 100%;
+  padding: 12px 4.5rem 12px 12px;
+  font: inherit;
+}
+
+.login-card button {
+  font-family: inherit;
+  border: 0;
+  cursor: pointer;
+}
+
+.login-card #toggle {
+  position: absolute;
+  inset: 0 0 0 auto;
+  padding: 0 14px;
+  font-size: 0.9rem;
+  background: transparent;
+  color: var(--accent-interactive);
+}
+
+.login-card .btn {
+  width: 100%;
+  min-height: 44px;
+  margin-top: 20px;
+}
+
+.login-card button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.login-card #error:not(:empty) {
+  margin-top: 10px;
+  color: color-mix(in srgb, var(--accent-danger) 60%, var(--text-body));
+  font-size: 0.9rem;
+}

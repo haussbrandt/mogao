@@ -6,7 +6,7 @@
     <title>Videos - Mogao</title>
     <link
       rel="stylesheet"
-      href="{{ url_for('static', path='library.css') }}?v=3"
+      href="{{ url_for('static', path='library.css') }}?v=5"
     />
     <!-- Favicons -->
     <link
@@ -52,7 +52,7 @@
         </div>
         <div class="controls-wrapper">
           <!-- prettier-ignore -->
-          <select id="sort-selector" data-sort-selector>
+          <select class="form-control" id="sort-selector" data-sort-selector>
             <option value="title" data-field="title" data-kind="text" data-direction="asc" {% if current_sort == 'title' %}selected{% endif %}>Alphabetical</option>
             <option value="title_rev" data-field="title" data-kind="text" data-direction="desc" {% if current_sort == 'title_rev' %}selected{% endif %}>Alphabetical (Reverse)</option>
             <option value="last_watch" data-field="watch" data-kind="number" data-direction="desc" {% if current_sort == 'last_watch' %}selected{% endif %}>Last Watched (Recent)</option>
@@ -117,7 +117,7 @@
       >
         {% for video in videos %}
         <div
-          class="video-card"
+          class="card video-card"
           data-sort-card
           data-item-id="{{ video.id }}"
           data-coverage-simplified="{{ video.coverage_simplified if video.coverage_simplified is not none else '' }}"
