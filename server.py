@@ -32,7 +32,7 @@ from books.book import (
     generate_book,
 )
 from books.library import (
-    book_progress_percentage,
+    book_progress,
     clear_book_cache,
     load_book_cached,
     load_book_chapter_lengths,
@@ -361,18 +361,16 @@ async def create_new_anki_card(data: NewCardRequest):
     return {"status": "ok"}
 
 
-def _book_progress_snapshot(book_id: str) -> tuple[float, int]:
+def _book_progress_snapshot(book_id: str) -> dict:
     progress_path = get_book_progress_path(book_id)
     if not os.path.exists(progress_path):
-        return 0, 0
-    last_read_time = os.path.getmtime(progress_path)
-    chapter_lengths = load_book_chapter_lengths(book_id)
-    if not chapter_lengths:
-        return last_read_time, 0
-    progress_percentage = book_progress_percentage(
-        chapter_lengths, load_progress(book_id)
-    )
-    return last_read_time, progress_percentage
+        return {"last_time": 0, "progress_percentage": 0, "coverage_position": None}
+    return {
+        "last_time": os.path.getmtime(progress_path),
+        **book_progress(
+            load_book_chapter_lengths(book_id) or (), load_progress(book_id)
+        ),
+    }
 
 
 @app.get("/api/progress", response_class=JSONResponse)
@@ -386,11 +384,7 @@ async def get_books_progress_api():
                 continue
             if not os.path.isdir(book_path):
                 continue
-            last_read_time, progress_percentage = _book_progress_snapshot(item)
-            progress_by_id[item] = {
-                "progress_percentage": progress_percentage,
-                "last_time": last_read_time,
-            }
+            progress_by_id[item] = _book_progress_snapshot(item)
     return JSONResponse(progress_by_id, headers={"Cache-Control": "no-store"})
 
 
@@ -410,8 +404,6 @@ def _load_library_books() -> list[dict]:
         book = load_book_summary(item)
         if not book:
             continue
-
-        last_read_time, progress_percentage = _book_progress_snapshot(item)
 
         cover_image = os.path.basename(book.cover_image or "")
         cover_path = get_book_path(item, "images", cover_image)
@@ -438,8 +430,7 @@ def _load_library_books() -> list[dict]:
                 "cover_url": cover_url,
                 "cover_palette": int(UUID(item)) % 12,
                 "processed_at": book.processed_at,
-                "last_read_time": last_read_time,
-                "progress_percentage": progress_percentage,
+                **_book_progress_snapshot(item),
             }
         )
     return books

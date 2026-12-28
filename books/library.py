@@ -145,12 +145,10 @@ def load_progress(book_id: str):
     return default_progress
 
 
-def book_progress_percentage(
-    chapter_lengths: Sequence[int], progress: dict
-) -> int:
-    """Computes integer reading progress percentage (0-100) weighted by chapter characters."""
+def book_progress(chapter_lengths: Sequence[int], progress: dict) -> dict:
+    """Return library progress and the position within the current coverage marker."""
     if not chapter_lengths or not isinstance(progress, dict):
-        return 0
+        return {"progress_percentage": 0, "coverage_position": None}
 
     try:
         chapter_index = int(progress.get("chapter_index", 0))
@@ -176,7 +174,14 @@ def book_progress_percentage(
     else:
         ratio = (chapter_index + scroll_percentage / 100.0) / len(sanitized_lengths)
 
-    return round(max(0.0, min(1.0, ratio)) * 100)
+    # Coverage skips sections without Chinese text, including image-only covers.
+    return {
+        "progress_percentage": round(max(0.0, min(1.0, ratio)) * 100),
+        "coverage_position": {
+            "marker": sum(length > 0 for length in sanitized_lengths[:chapter_index]),
+            "percent": scroll_percentage if sanitized_lengths[chapter_index] else 0,
+        },
+    }
 
 
 def load_settings() -> dict:

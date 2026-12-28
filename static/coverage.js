@@ -62,6 +62,24 @@ class CoverageData {
     await Promise.all([worker(), worker()]);
   }
 
+  savedOffset(data, saved) {
+    if (!saved) return 0;
+    if (this.kind === "books") {
+      const chapter = data.markers[saved.marker];
+      if (!chapter) return data.total;
+      const { start, end } = chapter;
+      // At the bottom of a chapter, stay on its last word.
+      if (saved.percent === 100 && end < data.total) return end - 1;
+      return start + (end - start) * saved.percent / 100;
+    }
+    // Subtitle markers are labelled with their SRT start times.
+    const cue = data.markers.findLast(({ label }) => {
+      const [h, m, s] = label.replace(",", ".").split(":").map(Number);
+      return h * 3600 + m * 60 + s <= saved;
+    });
+    return cue?.start ?? 0;
+  }
+
   // The download excludes Anki words only. Keep its IDs and pairs unchanged
   // so forgetting a word can restore it even after a page reload.
   applyLocal(base, local) {
@@ -227,6 +245,7 @@ function initializeCoverage() {
   let data = null;
   let requestNumber = 0;
   let selectionLine = null;
+  let savedOffset = 0;
   let chartWidth = 640;
   const coverageData = new CoverageData(kind);
   let preloading = null;
@@ -472,7 +491,9 @@ function initializeCoverage() {
   }
 
   function selectWindow(index) {
-    index = Math.max(0, Math.min(data.windows.length - 1, index));
+    const last = data.windows.length - 1;
+    const savedIndex = Math.min(last, Math.floor(savedOffset / data.window_size));
+    index = Math.max(0, Math.min(last, index ?? savedIndex));
     position.value = index;
     const entry = data.windows[index];
     const markers = data.markers.filter(
@@ -485,7 +506,10 @@ function initializeCoverage() {
     document.getElementById("coverage-section-title").textContent = label;
     document.getElementById("coverage-section").textContent =
       `${percent(entry.coverage)}% known · ${number(entry.unfamiliar)} / ${number(entry.total)} unfamiliar occurrences`;
-    position.setAttribute("aria-valuetext", `${label}, words ${entry.start + 1}–${entry.end}`);
+    const saved = index === savedIndex;
+    position.setAttribute("aria-valuetext",
+      `${label}, words ${entry.start + 1}–${entry.end}${saved ? ", current position" : ""}`);
+    selectionLine.setAttribute("visibility", saved ? "hidden" : "visible");
     const coordinate = x((entry.start + entry.end) / 2);
     selectionLine.setAttribute("x1", coordinate);
     selectionLine.setAttribute("x2", coordinate);
@@ -563,6 +587,14 @@ function initializeCoverage() {
       stroke: "var(--accent-primary)",
       "stroke-width": 2,
     });
+    const savedX = x(savedOffset);
+    svg("line", {
+      x1: savedX, x2: savedX, y1: 20, y2: 210,
+      stroke: "currentColor", "stroke-width": 2, "stroke-dasharray": "5 4",
+    });
+    svg("text", {
+      x: Math.max(52, Math.min(savedX, chartWidth - 52)), y: 13, "text-anchor": "middle",
+    }, "Current position");
     position.max = data.windows.length - 1;
     position.disabled = data.windows.length === 1;
     document.getElementById("coverage-summary").textContent =
@@ -656,7 +688,10 @@ function initializeCoverage() {
       baseDetail = score;
       message.textContent = "";
       results.hidden = false;
-      renderDetail(preservePosition ? Number(position.value) : 0);
+      const card = button.closest("[data-sort-card]");
+      const saved = JSON.parse(card.dataset.coveragePosition ?? "null");
+      savedOffset = coverageData.savedOffset(score, saved);
+      renderDetail(preservePosition && data ? Number(position.value) : null);
     } catch (error) {
       if (currentRequest === requestNumber) message.textContent = error.message;
     }

@@ -68,6 +68,7 @@ document.addEventListener("DOMContentLoaded", () => {
         const entry = itemId ? progressById[itemId] : null;
         if (!entry || typeof entry !== "object") return;
 
+        card.dataset.coveragePosition = JSON.stringify(entry.coverage_position ?? null);
         const percentage = Number(entry.progress_percentage);
         if (Number.isFinite(percentage)) {
           const clamped = Math.max(0, Math.min(100, Math.round(percentage)));

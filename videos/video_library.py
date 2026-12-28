@@ -66,20 +66,19 @@ def load_video_progress(video_id: str):
     return default_progress
 
 
-def video_progress_percentage(duration: float, progress: dict) -> int:
-    """Computes integer watching progress percentage (0-100) from playback time."""
-    if not math.isfinite(duration) or duration <= 0 or not isinstance(progress, dict):
-        return 0
-
+def video_progress(duration: float, progress: dict) -> dict:
+    """Keep the saved playback time for locating the subtitle on the coverage chart."""
     try:
         seconds = float(progress.get("seconds_since_start", 0.0))
-    except (TypeError, ValueError, OverflowError):
+    except (AttributeError, TypeError, ValueError, OverflowError):
         seconds = 0.0
-    if not math.isfinite(seconds) or seconds <= 0:
-        return 0
+    if not math.isfinite(seconds) or seconds < 0:
+        return {"progress_percentage": 0, "coverage_position": None}
 
-    ratio = max(0.0, min(1.0, seconds / duration))
-    return round(ratio * 100)
+    ratio = (
+        min(1.0, seconds / duration) if math.isfinite(duration) and duration > 0 else 0
+    )
+    return {"progress_percentage": round(ratio * 100), "coverage_position": seconds}
 
 
 def load_video_settings() -> dict:
