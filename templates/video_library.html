@@ -183,7 +183,7 @@
             <button type="button" class="coverage-button" data-coverage-id="{{ key }}"
               data-script="{{ script | title }}" data-language="{{ video.track_languages[script] }}" data-coverage-revision="{{ score.get('revision', '') }}"
               data-coverage-title="{{ video.title }}" data-dictionary-url="{{ video_base_path }}/api/video-dict/{{ key }}"
-              title="Vocabulary coverage">{% if score.get('coverage') is not none %}{{ '%.1f' | format(score.coverage) }}% known{% else %}Analysing…{% endif %} ({{ script[0] | upper }})</button>
+              title="Vocabulary coverage">{% if score.get('coverage') is not none %}{{ score.coverage | format_coverage }}% known{% else %}Analysing…{% endif %} ({{ script[0] | upper }})</button>
             {% endfor %}
             {% endif %}
           </div>

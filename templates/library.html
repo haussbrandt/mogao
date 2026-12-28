@@ -167,7 +167,7 @@
             ') }} mined cards<br />
             {% endif %}
             {% if anki_enabled %}
-            <button type="button" class="coverage-button" data-coverage-id="{{ book.id }}" data-language="{{ book.language }}" data-coverage-title="{{ book.title }}" data-dictionary-url="/api/book-dict/{{ book.id }}" title="Vocabulary coverage">{% if book.coverage is not none %}{{ '%.1f' | format(book.coverage) }}% known{% else %}Analysing…{% endif %}</button>
+            <button type="button" class="coverage-button" data-coverage-id="{{ book.id }}" data-language="{{ book.language }}" data-coverage-title="{{ book.title }}" data-dictionary-url="/api/book-dict/{{ book.id }}" title="Vocabulary coverage">{% if book.coverage is not none %}{{ book.coverage | format_coverage }}% known{% else %}Analysing…{% endif %}</button>
             {% endif %}
           </div>
         </div>

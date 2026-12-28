@@ -239,6 +239,13 @@ function initializeCoverage() {
   const sectionWordsButton = document.getElementById("coverage-section-words");
   const wholeItemWordsButton = document.getElementById("coverage-entire-words");
   wholeItemWordsButton.textContent = kind === "books" ? "Entire book" : "Entire video";
+  const percentageFormatter = new Intl.NumberFormat("en-US", {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+    roundingMode: "halfEven",
+    useGrouping: false,
+  });
+  const percent = (value) => percentageFormatter.format(value);
   const number = (value) =>
     value.toLocaleString(undefined, { maximumFractionDigits: 1 });
 
@@ -259,7 +266,7 @@ function initializeCoverage() {
     card.dataset[field] = score.status === "ready" ? score.coverage : "";
     button.textContent =
       score.status === "ready"
-        ? `${number(score.coverage)}% known`
+        ? `${percent(score.coverage)}% known`
         : {
             pending: "Analysing…",
             analysing: "Analysing…",
@@ -477,7 +484,7 @@ function initializeCoverage() {
         : markers[0]?.label || "Text";
     document.getElementById("coverage-section-title").textContent = label;
     document.getElementById("coverage-section").textContent =
-      `${number(entry.coverage)}% known · ${number(entry.unfamiliar)} / ${number(entry.total)} unfamiliar occurrences`;
+      `${percent(entry.coverage)}% known · ${number(entry.unfamiliar)} / ${number(entry.total)} unfamiliar occurrences`;
     position.setAttribute("aria-valuetext", `${label}, words ${entry.start + 1}–${entry.end}`);
     const coordinate = x((entry.start + entry.end) / 2);
     selectionLine.setAttribute("x1", coordinate);
@@ -559,7 +566,7 @@ function initializeCoverage() {
     position.max = data.windows.length - 1;
     position.disabled = data.windows.length === 1;
     document.getElementById("coverage-summary").textContent =
-      `${number(data.coverage)}% known · ${number(data.unknown_words)} unfamiliar words`;
+      `${percent(data.coverage)}% known · ${number(data.unknown_words)} unfamiliar words`;
   }
 
   function warmDetails() {
