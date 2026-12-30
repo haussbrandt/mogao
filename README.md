@@ -2,7 +2,7 @@
 
 Mogao is a mobile-first EPUB reader and video player for Chinese learners with instant dictionary lookups and Anki flashcard creation.
 
-Try the Chinese EPUB reader and video player in the [Mogao live demo](https://mogao.org/).
+Try the Chinese EPUB reader and video player in the [Mogao live demo](https://mogao.org/) or explore the [user guide](docs/USER_GUIDE.md) for a walkthrough with screenshots.
 
 <p align="center">
   <img
@@ -44,6 +44,8 @@ cd mogao
 The quickstart script will handle some of the required things, but there are still some steps you may need to perform manually (like set up the API keys, modify the Anki configuration or disable features you don't want to use). The script will print a list of these steps at the end.
 
 By default, Mogao will create a new note type and deck for you. You can modify config.toml to use a preexisiting one or change the name or field names of the new one.
+
+Read the [user guide](docs/USER_GUIDE.md) to learn more about Mogao's features.
 
 ## Design philosophy
 
